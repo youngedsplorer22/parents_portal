@@ -10,35 +10,67 @@
 -- tables continue working. Data migration and legacy table cleanup follow in
 -- later migrations (024–026). Rollback: drop these three tables.
 --
--- Design notes:
---   * Sessions and OTPs are stored as JSONB inside login_details to stay within
---     the five-table count. GIN indexes make token lookups efficient.
---   * Rate-limiting events (login attempts, trip-link lookups) are written to
---     audit_log instead of dedicated tables.
---   * Binary school logos are stored as bytea columns (not JSONB) for PostgreSQL
---     efficiency.
---   * Live location state is stored as a JSONB column in school_details; it is
---     overwritten on every update and wiped when sharing stops.
---   * declaration_texts are inlined into onboarding_details (declaration_body)
---     so the declaration is permanently co-located with the acceptance record.
+-- DESIGN NOTES
+--
+-- Sessions / OTPs (login_details)
+--   Sessions are stored as a JSONB array inside login_details to stay within the
+--   five-table count. GIN indexes make token lookups efficient.
+--   The pending OTP (at most one live at a time) is stored in pending_otp.
+--   Rate-limiting events (login attempts, trip-link lookups) go to audit_log.
+--
+-- Legacy forms (onboarding_details)
+--   school_key/branch_key/trip_key are nullable. Forms from before trips
+--   (enrolment_id IS NULL in onboarding_forms) have no trip address. These
+--   legacy rows use NULL keys and are uniquely constrained by login_id alone.
+--   A partial unique index covers trip-linked forms; a second covers legacy ones.
+--
+-- Sales authorization
+--   The existing authorization model is deployment-scoped, not per-user:
+--   a Sales user may access the ONE trip the portal was deployed for
+--   (portal_deployments.trip_id -> school_details.is_deployed = true for
+--   that template_key). No per-user assignment is stored.
+--   The dropped staff_trip_assignments table (migration 021) confirms this.
+--
+-- Live location (deferred)
+--   live_location is stored as a nullable JSONB column. The stop-on-trip-end
+--   trigger from migration 018 is NOT reproduced here because team-lead
+--   assignment and live location are deferred features. The column is included
+--   so the data model is complete, but no trigger guards it yet. The deferred
+--   trigger will be added in a future migration when the feature is reactivated.
+--   Production live-location data: 0 rows exist in staging; to be confirmed
+--   before data migration in Phase 4.
+--
+-- Drive folders (school_details)
+--   drive_folders JSONB uses the same key format as the existing drive_folders
+--   table: "<destination>/<folder_key>" (e.g. "user@gmail.com/trip:abc123").
+--   There are no per-registration Drive folders; PDFs are files within the
+--   trip folder, referenced by pdf->>'drive_file_id'.
+--
+-- Slug / key naming
+--   school_key = schools.slug, branch_key = schools.branch_slug,
+--   trip_key = trips.slug. These are computed once at creation from the name
+--   and stored permanently; they never change on a rename.
+--   Same pattern and length rules as the existing slug constraints:
+--   '^[a-z0-9]+(-[a-z0-9]+)*$', at most 70 characters.
 
 
 -- ============================================================
 -- login_details
 -- ============================================================
 -- Unified identity and authentication for every user of the system.
--- Parents register through the public portal; staff (sales, teacher,
--- team_lead) are provisioned by the company only.
+-- Parents register through the public portal. Staff (sales, teacher,
+-- team_lead) are provisioned by the company only; they can never
+-- self-register.
 --
--- Sessions are stored as a JSONB array. Each session object contains:
---   {id, token_hash, access_token_hash, access_expires_at, idle_expires_at,
---    expires_at, revoke_reason, created_at,
+-- Sessions are stored as a JSONB array. Each session object:
+--   {id, token_hash, access_token_hash, access_expires_at,
+--    idle_expires_at, expires_at, revoke_reason, created_at,
 --    refresh_tokens: [{id, hash, expires_at, used_at}]}
 --
--- The pending OTP (at most one live at a time) is stored in pending_otp:
---   {id, code_hash, purpose, expires_at, resend_available_at, attempts,
---    max_attempts, verified_at, invalidated_at, request_ip,
---    verification_token_hash}
+-- The pending OTP (at most one live at a time) is in pending_otp:
+--   {id, code_hash, purpose, expires_at, resend_available_at,
+--    attempts, max_attempts, verified_at, invalidated_at,
+--    request_ip, verification_token_hash}
 
 CREATE TABLE login_details (
     id               uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -54,6 +86,10 @@ CREATE TABLE login_details (
     -- NULL = OTP-only (new parent or fresh sales account before first password set).
     -- Format: 'scrypt$N$r$p$salt$hash' (base64url segments).
     password_hash    text,
+
+    -- When this account's email was proven via OTP (set at registration/first login).
+    -- NULL for staff accounts provisioned before this column existed.
+    email_verified_at timestamptz,
 
     -- Active OTP state (NULL when no OTP in flight).
     -- Replaced atomically when a resend is issued; set to NULL after consumption.
@@ -101,7 +137,7 @@ CREATE TABLE login_details (
 CREATE INDEX login_details_role_idx ON login_details (role);
 
 -- Fast session and token lookups via GIN.
--- Query pattern: WHERE sessions @> '[{"access_token_hash":"<hex>"}]'
+-- Query: WHERE sessions @> '[{"access_token_hash":"<hex>"}]'
 CREATE INDEX login_details_sessions_gin
     ON login_details USING GIN (sessions jsonb_path_ops);
 
@@ -109,30 +145,44 @@ CREATE INDEX login_details_sessions_gin
 -- ============================================================
 -- onboarding_details
 -- ============================================================
--- One row per trip enrolment for a parent (login_details row with
--- role = 'parent').  Combines: trip_enrolments, onboarding_forms,
--- registration_pdfs, and the per-registration drive_folders entry.
--- Declaration text is inlined at submission time so the exact
--- wording a parent agreed to never changes.
+-- One row per trip enrolment (or one legacy form per parent).
+-- Combines: trip_enrolments, onboarding_forms, registration_pdfs.
+-- Declaration text is inlined at submission so the exact wording
+-- a parent agreed to is permanently co-located with the acceptance.
 --
--- PDF state is stored in a JSONB column:
+-- LEGACY ROWS: school_key/branch_key/trip_key are nullable.
+-- Forms from before trips were introduced have no trip address.
+-- Two partial unique indexes enforce the correct uniqueness for
+-- each case (see indexes below).
+--
+-- PDF state is stored in a JSONB column (NULL until a submitted
+-- form is first requested):
 --   {status, destination, drive_file_id, file_name, size_bytes,
 --    sha256, attempts, last_attempt_at, last_error_code,
 --    next_retry_at, claimed_at, stored_at}
+-- There are no per-registration Drive folders; the PDF file lives
+-- inside the trip folder referenced by pdf->>'drive_file_id'.
 
 CREATE TABLE onboarding_details (
     id               uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     login_id         uuid        NOT NULL REFERENCES login_details (id) ON DELETE RESTRICT,
 
-    -- Trip address: identifies which trip this enrolment belongs to.
-    -- Must match a row in school_details (enforced at application level;
-    -- no FK here because school_details is in the same migration phase).
-    school_key       text        NOT NULL,
-    branch_key       text        NOT NULL DEFAULT 'main',
-    trip_key         text        NOT NULL,
+    -- Trip address. All three are NULL together (legacy) or all NOT NULL (trip-linked).
+    -- school_key = schools.slug, branch_key = schools.branch_slug, trip_key = trips.slug.
+    school_key       text,
+    branch_key       text,
+    trip_key         text,
 
     -- Registration profile (from parent_registrations)
     participant_role text        NOT NULL,   -- student | teacher | team_leader
+    -- Free-text school name from the registration form, preserved for legacy accounts
+    -- (those with no trip). NULL for trip-linked enrolments (school name comes from
+    -- school_details).
+    legacy_school_name text,
+    -- Non-sensitive hint (last 4 chars) of the trip-link token used to arrive.
+    -- NULL for public-page registrations (the retired secret-token links are the
+    -- only source; trip_link_lookups recorded none in staging). Preserved for audit.
+    trip_link_hint   text,
     registration_ip  inet,
     registered_at    timestamptz NOT NULL DEFAULT now(),
 
@@ -145,25 +195,39 @@ CREATE TABLE onboarding_details (
     progress_percent smallint    NOT NULL DEFAULT 0,
     version          integer     NOT NULL DEFAULT 1,
 
-    -- Declaration (all three set together at submission, never on a draft)
+    -- Declaration (all four set together at submission, never on a draft)
     declaration_version     text,            -- e.g. '2026-10-v1'
     declaration_body        text,            -- full text of that version, inlined at submission
     declaration_accepted_at timestamptz,
     signature_name          text,            -- typed name (electronic acknowledgement)
 
-    -- PDF storage state (NULL until a submitted form is first requested)
+    -- PDF storage state (NULL until a submitted form is first requested).
+    -- Updated after submission; the lock trigger explicitly exempts this column.
     pdf              jsonb,
-
-    -- Google Drive folder id for this registration's PDFs
-    drive_folder_id  text,
 
     created_at       timestamptz NOT NULL DEFAULT now(),
     updated_at       timestamptz NOT NULL DEFAULT now(),
     submitted_at     timestamptz,
 
-    -- One enrolment per person per trip
-    CONSTRAINT onboarding_details_person_trip_key
-        UNIQUE (login_id, school_key, branch_key, trip_key),
+    -- All three address keys null together or all not null
+    CONSTRAINT onboarding_details_keys_all_or_none_chk
+        CHECK ((school_key IS NULL) = (branch_key IS NULL)
+           AND (school_key IS NULL) = (trip_key IS NULL)),
+
+    -- Slug format: lowercase alphanumeric words separated by hyphens, max 70 chars.
+    -- NULL is allowed (legacy rows). Matches existing schools.slug / trips.slug rules.
+    CONSTRAINT onboarding_details_school_key_chk
+        CHECK (school_key IS NULL
+               OR (school_key ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+                   AND char_length(school_key) <= 70)),
+    CONSTRAINT onboarding_details_branch_key_chk
+        CHECK (branch_key IS NULL
+               OR (branch_key ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+                   AND char_length(branch_key) <= 70)),
+    CONSTRAINT onboarding_details_trip_key_chk
+        CHECK (trip_key IS NULL
+               OR (trip_key ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+                   AND char_length(trip_key) <= 70)),
 
     CONSTRAINT onboarding_details_role_chk
         CHECK (participant_role IN ('student', 'teacher', 'team_leader')),
@@ -187,7 +251,7 @@ CREATE TABLE onboarding_details (
     -- Submitted forms must be complete
     CONSTRAINT onboarding_details_submitted_complete_chk
         CHECK (status <> 'submitted' OR progress_percent = 100),
-    -- Declaration: all three columns together, only on a submitted form
+    -- Declaration: all four columns together, only on a submitted form
     CONSTRAINT onboarding_details_acknowledgement_chk
         CHECK (
             (declaration_version IS NULL
@@ -205,15 +269,24 @@ CREATE TABLE onboarding_details (
         ),
     CONSTRAINT onboarding_details_pdf_chk
         CHECK (pdf IS NULL OR jsonb_typeof(pdf) = 'object'),
-    CONSTRAINT onboarding_details_school_key_chk
-        CHECK (char_length(school_key) BETWEEN 1 AND 100),
-    CONSTRAINT onboarding_details_trip_key_chk
-        CHECK (char_length(trip_key) BETWEEN 1 AND 100)
+    CONSTRAINT onboarding_details_trip_link_hint_chk
+        CHECK (trip_link_hint IS NULL OR trip_link_hint ~ '^[A-Za-z0-9_-]{4}$')
 );
+
+-- One enrolment per person per trip (trip-linked rows only)
+CREATE UNIQUE INDEX onboarding_details_person_trip_key
+    ON onboarding_details (login_id, school_key, branch_key, trip_key)
+    WHERE school_key IS NOT NULL;
+
+-- One legacy form per person (pre-trip rows only)
+CREATE UNIQUE INDEX onboarding_details_legacy_key
+    ON onboarding_details (login_id)
+    WHERE school_key IS NULL;
 
 -- All enrolments for a trip (Sales dashboard listing)
 CREATE INDEX onboarding_details_trip_idx
-    ON onboarding_details (school_key, branch_key, trip_key);
+    ON onboarding_details (school_key, branch_key, trip_key)
+    WHERE school_key IS NOT NULL;
 
 -- PDF background worker: find pending PDFs that need storing
 CREATE INDEX onboarding_details_pdf_retry_idx
@@ -224,11 +297,13 @@ CREATE INDEX onboarding_details_pdf_retry_idx
 CREATE INDEX onboarding_details_data_gin
     ON onboarding_details USING GIN (data jsonb_path_ops);
 
--- Immutability: a submitted onboarding record can never be changed
+-- Immutability: form data is frozen once submitted.
+-- EXEMPTED columns that may change after submission: pdf, updated_at.
+-- All other columns are frozen: any attempt to change them raises an exception.
 CREATE FUNCTION onboarding_details_lock_submitted() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    RAISE EXCEPTION 'onboarding record % is submitted and can no longer be changed', OLD.id
+    RAISE EXCEPTION 'onboarding record % is submitted; form data is frozen', OLD.id
         USING ERRCODE = 'check_violation', CONSTRAINT = 'onboarding_details_locked';
 END;
 $$;
@@ -236,7 +311,30 @@ $$;
 CREATE TRIGGER onboarding_details_lock_submitted
     BEFORE UPDATE ON onboarding_details
     FOR EACH ROW
-    WHEN (OLD.status = 'submitted')
+    WHEN (OLD.status = 'submitted' AND (
+        OLD.login_id              IS DISTINCT FROM NEW.login_id              OR
+        OLD.school_key            IS DISTINCT FROM NEW.school_key            OR
+        OLD.branch_key            IS DISTINCT FROM NEW.branch_key            OR
+        OLD.trip_key              IS DISTINCT FROM NEW.trip_key              OR
+        OLD.participant_role      IS DISTINCT FROM NEW.participant_role      OR
+        OLD.legacy_school_name    IS DISTINCT FROM NEW.legacy_school_name    OR
+        OLD.trip_link_hint        IS DISTINCT FROM NEW.trip_link_hint        OR
+        OLD.registration_ip       IS DISTINCT FROM NEW.registration_ip       OR
+        OLD.registered_at         IS DISTINCT FROM NEW.registered_at         OR
+        OLD.tour_type             IS DISTINCT FROM NEW.tour_type             OR
+        OLD.payment_mode          IS DISTINCT FROM NEW.payment_mode          OR
+        OLD.status                IS DISTINCT FROM NEW.status                OR
+        OLD.data                  IS DISTINCT FROM NEW.data                  OR
+        OLD.current_section       IS DISTINCT FROM NEW.current_section       OR
+        OLD.progress_percent      IS DISTINCT FROM NEW.progress_percent      OR
+        OLD.version               IS DISTINCT FROM NEW.version               OR
+        OLD.declaration_version   IS DISTINCT FROM NEW.declaration_version   OR
+        OLD.declaration_body      IS DISTINCT FROM NEW.declaration_body      OR
+        OLD.declaration_accepted_at IS DISTINCT FROM NEW.declaration_accepted_at OR
+        OLD.signature_name        IS DISTINCT FROM NEW.signature_name        OR
+        OLD.submitted_at          IS DISTINCT FROM NEW.submitted_at          OR
+        OLD.created_at            IS DISTINCT FROM NEW.created_at
+    ))
     EXECUTE FUNCTION onboarding_details_lock_submitted();
 
 
@@ -245,44 +343,55 @@ CREATE TRIGGER onboarding_details_lock_submitted
 -- ============================================================
 -- One row per trip (school + branch + trip slug).
 -- Combines: schools, trips, portal_deployments, trip_links,
--- trip_itinerary_items, trip_documents, school_logos, drive_folders
--- (trip-level folders), and trip_live_locations.
+-- trip_itinerary_items, trip_documents, school_logos,
+-- drive_folders (trip-level), and trip_live_locations.
 --
--- access_links is a JSONB object keyed by token_hash for O(1) lookup:
+-- school_key = schools.slug    (e.g. 'abc-school')
+-- branch_key = schools.branch_slug  (e.g. 'main')
+-- trip_key   = trips.slug      (e.g. 'jaipur-2027')
+--
+-- Sales authorization: a Sales user may access the ONE trip whose
+-- school_details row has is_deployed = true for their portal's
+-- template_key. No per-user assignment is stored (staff_trip_assignments
+-- was dropped in migration 021 and was advisory-only).
+--
+-- access_links JSONB object keyed by token_hash for O(1) lookup:
 --   {"<64-char-hex>": {id, hint, label, expires_at, revoked_at,
 --                      revoked_by_login_id, created_by_login_id,
 --                      created_at}}
--- GIN index supports: WHERE access_links ? '<token_hash>'
+-- GIN supports: WHERE access_links ? '<token_hash>'
 --
--- itinerary is a JSONB array sorted by (day_number, position):
+-- itinerary JSONB array sorted by (day_number, position):
 --   [{id, day_number, position, title, details,
 --     created_by_login_id, updated_by_login_id,
 --     created_at, updated_at}]
 --
--- documents is a JSONB array:
+-- documents JSONB array:
 --   [{id, document_type, display_name, mime_type, size_bytes,
---     drive_file_id, drive_account, sha256, uploaded_by_login_id,
---     uploaded_at}]
+--     drive_file_id, drive_account, sha256,
+--     uploaded_by_login_id, uploaded_at}]
 --
--- sales_assigned is a JSONB array of login_detail UUIDs (text):
---   ["<uuid>", ...]
--- GIN supports: WHERE sales_assigned @> '"<uuid>"'
+-- drive_folders JSONB object using the same key format as the
+-- drive_folders table: "<destination>/<folder_key>"
+--   e.g. "user@gmail.com/root", "user@gmail.com/trip:abc123"
+--   {"<destination>/<folder_key>": "<drive_folder_id>"}
 --
--- live_location is NULL when sharing is off:
---   {tracker_login_id, assigned_at, status, started_at, stopped_at,
---    stop_reason, latitude, longitude, accuracy_m, captured_at,
---    received_at, updated_at}
+-- live_location JSONB (NULL = sharing off):
+--   {tracker_login_id, assigned_at, status, started_at,
+--    stopped_at, stop_reason, latitude, longitude, accuracy_m,
+--    captured_at, received_at, updated_at}
+-- NOTE: the stop-on-trip-end trigger from migration 018 is NOT
+-- reproduced here (live location is a deferred feature). The
+-- column is kept for schema completeness. A future migration will
+-- add the trigger when the feature is reactivated.
 --
--- drive_folders is a JSONB object keyed by "<destination>/<folder_key>":
---   {"<key>": "<drive_folder_id>"}
---
--- School logo bytes are stored as PostgreSQL bytea (not JSONB):
--- school_logo_data, school_logo_type, school_logo_updated_at.
+-- School logo bytes are stored as PostgreSQL bytea columns.
 
 CREATE TABLE school_details (
     id               uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
 
-    -- Trip address (globally unique identifier for a trip)
+    -- Trip address (globally unique)
+    -- Slug rules: '^[a-z0-9]+(-[a-z0-9]+)*$', max 70 chars. Same as schools.slug / trips.slug.
     school_key       text        NOT NULL,
     branch_key       text        NOT NULL DEFAULT 'main',
     trip_key         text        NOT NULL,
@@ -308,9 +417,15 @@ CREATE TABLE school_details (
     closes_at        timestamptz,
     archived_at      timestamptz,
 
-    -- Portal deployment: true when this trip is the actively deployed
-    -- trip for its template_key. At most one row per template_key may
-    -- have is_deployed = true (enforced by partial unique index below).
+    -- Staff-controlled public registration flag. A trip's public page accepts
+    -- registrations only when this is true AND status = 'active' AND
+    -- is_deployed = true AND the school is active. Mirrors trips.public_registration.
+    public_registration boolean  NOT NULL DEFAULT false,
+
+    -- Portal deployment: true when this is the actively deployed trip for its
+    -- template_key. At most one row per template_key may have is_deployed = true
+    -- (enforced by partial unique index below). This is the Sales authorization
+    -- gate: a Sales user reaches only the deployed trip for their portal.
     is_deployed      boolean     NOT NULL DEFAULT false,
 
     -- Trip access links keyed by token_hash (see header comment)
@@ -321,7 +436,7 @@ CREATE TABLE school_details (
     school_logo_type text,                   -- image/png | image/jpeg | image/webp
     school_logo_updated_at timestamptz,
 
-    -- Google Drive folders: {"<destination>/<folder_key>": "<drive_folder_id>"}
+    -- Google Drive folders for this trip (see drive_folders key format above)
     drive_folders    jsonb       NOT NULL DEFAULT '{}'::jsonb,
 
     -- Itinerary items (see header comment)
@@ -330,10 +445,7 @@ CREATE TABLE school_details (
     -- Trip documents (see header comment)
     documents        jsonb       NOT NULL DEFAULT '[]'::jsonb,
 
-    -- Sales staff assigned to this trip (array of login_details UUIDs as text)
-    sales_assigned   jsonb       NOT NULL DEFAULT '[]'::jsonb,
-
-    -- Live location state (NULL = sharing off)
+    -- Live location state (NULL = sharing off or feature not in use)
     live_location    jsonb,
 
     -- Metadata
@@ -344,6 +456,17 @@ CREATE TABLE school_details (
     -- Constraints
     CONSTRAINT school_details_trip_key_uk
         UNIQUE (school_key, branch_key, trip_key),
+
+    -- Slug format matching schools.slug and trips.slug rules
+    CONSTRAINT school_details_school_key_chk
+        CHECK (school_key ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+               AND char_length(school_key) <= 70),
+    CONSTRAINT school_details_branch_key_chk
+        CHECK (branch_key ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+               AND char_length(branch_key) <= 70),
+    CONSTRAINT school_details_trip_key_chk
+        CHECK (trip_key ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+               AND char_length(trip_key) <= 70),
 
     CONSTRAINT school_details_tour_chk
         CHECK (tour_type IN ('domestic', 'international')),
@@ -363,17 +486,15 @@ CREATE TABLE school_details (
         CHECK (trip_title = btrim(trip_title)
                AND char_length(trip_title) BETWEEN 1 AND 150
                AND trip_title !~ '[[:cntrl:]]'),
-    CONSTRAINT school_details_school_key_chk
-        CHECK (char_length(school_key) BETWEEN 1 AND 100),
-    CONSTRAINT school_details_trip_key_chk
-        CHECK (char_length(trip_key) BETWEEN 1 AND 100),
     CONSTRAINT school_details_academic_year_chk
         CHECK (academic_year IS NULL OR academic_year ~ '^[0-9]{4}-[0-9]{2}$'),
+    -- Logo: data, type, and updated_at all present together or all absent
     CONSTRAINT school_details_logo_type_chk
         CHECK (school_logo_type IS NULL
                OR school_logo_type IN ('image/png', 'image/jpeg', 'image/webp')),
-    CONSTRAINT school_details_logo_pair_chk
-        CHECK ((school_logo_data IS NULL) = (school_logo_type IS NULL)),
+    CONSTRAINT school_details_logo_triplet_chk
+        CHECK ((school_logo_data IS NULL) = (school_logo_type IS NULL)
+           AND (school_logo_data IS NULL) = (school_logo_updated_at IS NULL)),
     CONSTRAINT school_details_logo_size_chk
         CHECK (school_logo_data IS NULL
                OR octet_length(school_logo_data) BETWEEN 16 AND 524288),
@@ -385,13 +506,11 @@ CREATE TABLE school_details (
         CHECK (jsonb_typeof(itinerary) = 'array'),
     CONSTRAINT school_details_documents_chk
         CHECK (jsonb_typeof(documents) = 'array'),
-    CONSTRAINT school_details_sales_assigned_chk
-        CHECK (jsonb_typeof(sales_assigned) = 'array'),
     CONSTRAINT school_details_live_location_chk
         CHECK (live_location IS NULL OR jsonb_typeof(live_location) = 'object')
 );
 
--- At most one deployed trip per template_key
+-- At most one deployed trip per template_key (the Sales authorization gate)
 CREATE UNIQUE INDEX school_details_deployment_uk
     ON school_details (template_key)
     WHERE is_deployed = true;
@@ -403,10 +522,6 @@ CREATE INDEX school_details_school_idx ON school_details (school_key, branch_key
 CREATE INDEX school_details_access_links_gin
     ON school_details USING GIN (access_links);
 
--- Sales dashboard: trips a staff member can access
-CREATE INDEX school_details_sales_gin
-    ON school_details USING GIN (sales_assigned);
-
 -- Itinerary and document content queries
 CREATE INDEX school_details_itinerary_gin
     ON school_details USING GIN (itinerary jsonb_path_ops);
@@ -414,5 +529,5 @@ CREATE INDEX school_details_documents_gin
     ON school_details USING GIN (documents jsonb_path_ops);
 
 COMMENT ON TABLE login_details IS 'Unified identity and auth for all users (parents + staff). Sessions and OTPs stored as JSONB.';
-COMMENT ON TABLE onboarding_details IS 'One row per trip enrolment. Combines enrolment, form, PDF and declaration data.';
-COMMENT ON TABLE school_details IS 'One row per trip. Combines school identity, trip config, access links, itinerary, documents and live location.';
+COMMENT ON TABLE onboarding_details IS 'One row per trip enrolment (or legacy form). Combines enrolment, form data, PDF state and declaration.';
+COMMENT ON TABLE school_details IS 'One row per trip. Combines school identity, trip config, portal deployment, access links, itinerary, documents and live location.';
