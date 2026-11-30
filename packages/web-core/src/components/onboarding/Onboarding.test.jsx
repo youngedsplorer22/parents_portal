@@ -858,6 +858,39 @@ describe("review and final submission", () => {
     expect(await screen.findByText(/form was not submitted/)).toBeInTheDocument();
     expect(be.calls(SUBMIT)).toHaveLength(0);
   });
+
+  it("international: submit saves latest answers before submitOnboarding even when dirty is false", async () => {
+    // Regression coverage for International Paid and International Non-Paid portals.
+    // The fix (queue before flush) is in the shared OnboardingWizard and applies to all tour types.
+    const be = createFakeBackend({ signedIn: true });
+    await pickValid(be, "international", "Student", { currentSection: "review" });
+    await sign();
+    const putsBefore = be.saves().length;
+    await user.click(submitButton());
+    expect(await screen.findByText("Registration submitted")).toBeInTheDocument();
+    expect(be.saves().length).toBeGreaterThan(putsBefore);
+    expect(be.calls(SUBMIT)).toHaveLength(1);
+    // International key fields: nomineeName, nomineeRelation, passportNumber, mealInFlight
+    const lastPut = be.saves().at(-1);
+    expect(lastPut.body.data).toMatchObject({
+      nomineeName: expect.any(String),
+      nomineeRelation: expect.any(String),
+      passportNumber: expect.any(String),
+      mealInFlight: expect.any(String),
+    });
+    expect(be.calls(SUBMIT)[0].body.version).toBe(be.state.form.version - 1);
+  });
+
+  it("international: if pre-submit save fails, the form is not submitted", async () => {
+    // Regression coverage for International Paid and International Non-Paid portals.
+    const be = createFakeBackend({ signedIn: true });
+    await pickValid(be, "international", "Student", { currentSection: "review" });
+    await sign();
+    be.queue(PUT, () => { throw new TypeError("Failed to fetch"); });
+    await user.click(submitButton());
+    expect(await screen.findByText(/form was not submitted/)).toBeInTheDocument();
+    expect(be.calls(SUBMIT)).toHaveLength(0);
+  });
 });
 
 describe("after submission (policy: read-only)", () => {

@@ -21,6 +21,7 @@
 
 // Staging demo configuration — International Non-Paid variant.
 // School and trip details are dummy data for the demo deployment only.
+// Redeploy trigger: pre-submit autosave fix (commit 90dbfca) — ensures Railway rebuilds from the current branch HEAD.
 
 export default {
   school: "staging-demo-school",
