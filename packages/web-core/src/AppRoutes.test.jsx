@@ -703,8 +703,9 @@ describe("each trip keeps its own identity through the whole parent journey (/jo
     await user.click(screen.getAllByLabelText(/Digit \d of 6/)[0]);
     await user.paste("482913");
     await user.click(screen.getByRole("button", { name: /Verify OTP/ }));
-    const group = await screen.findByRole("group", { name: "Your school's trip" });
-    expect(within(group).getByText("Japan 2027")).toBeInTheDocument();
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(be.calls("POST /api/registrations")[0].body.publicTrip).toEqual(B);
     expect(be.calls("POST /api/registrations")[0].body).not.toHaveProperty("joinToken");
     expect(where()).toBe(`/join/${key(B)}/continue`);
@@ -718,7 +719,9 @@ describe("each trip keeps its own identity through the whole parent journey (/jo
     await user.type(screen.getByLabelText(/email address/i), "parent@example.com");
     await user.type(screen.getByLabelText(/^password/i), PASSWORD);
     await user.click(screen.getByRole("button", { name: /^Log in/ }));
-    await screen.findByRole("group", { name: "Your school's trip" });
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(be.calls("POST /api/enrolments")[0].body).toEqual({ trip: A });
     expect(document.querySelector(".onboarding-context")).toBeNull();
   });
@@ -969,7 +972,9 @@ describe("entry points: / is the Sales portal, /admin the Sales portal, parents 
     await user.type(screen.getByLabelText(/email address/i), "parent@example.com");
     await user.type(screen.getByLabelText(/^password/i), PASSWORD);
     await user.click(screen.getByRole("button", { name: /^Log in/ }));
-    await screen.findByRole("group", { name: "Your school's trip" });
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(be.calls("POST /api/enrolments")[0].body).toEqual({ trip: TRIP.address });
     expect(where()).toBe("/join/sunrise-academy/main/shimla/continue");
   });

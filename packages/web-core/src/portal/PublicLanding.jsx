@@ -12,7 +12,7 @@ import { usePortal } from "./PortalContext.jsx";
 export default function PublicLanding({ target }) {
   const variant = getVariant(target);
   const { deployment } = usePortal();
-  if (variant && deployment) return <Navigate to={pagePath(deployment)} replace />;
+  if (variant && deployment) return <Navigate to={`${pagePath(deployment)}/continue`} replace />;
   if (variant) return <NotSetUp />;
   return (
     <main className="parent-portal">

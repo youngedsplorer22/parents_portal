@@ -1052,17 +1052,12 @@ describe("registration from a trip's public page (the trip comes in from the add
     await reachOtpStep(JOIN);
     await enterCode();
 
-    const group = await screen.findByRole("group", { name: "Your school's trip" });
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(be.calls(REGISTER)[0].body.publicTrip).toEqual(LINK);
     expect(document.querySelector(".onboarding-context")).toBeNull();
-    expect(within(group).getByText("Winter Trip")).toBeInTheDocument();
-    // The trip decides the form: only that tour is offered, already selected.
-    const radios = within(group).getAllByRole("radio");
-    expect(radios).toHaveLength(1);
-    expect(radios[0]).toBeChecked();
-    expect(radios[0]).toBeDisabled();
-
-    await user.click(screen.getByRole("button", { name: /Continue/ }));
+    // The trip's tour type is used directly — saveDraft is called automatically
     await waitFor(() => expect(be.saves()).toHaveLength(1));
     expect(be.saves()[0].body.tourType).toBe("international");
   });
@@ -1074,7 +1069,9 @@ describe("registration from a trip's public page (the trip comes in from the add
     await user.type(screen.getByLabelText(/email address/i), "parent@example.com");
     await user.type(screen.getByLabelText(/^password/i), PASSWORD);
     await user.click(screen.getByRole("button", { name: /^Log in/ }));
-    await screen.findByRole("group", { name: "Your school's trip" });
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(be.calls(ENROL)[0].body).toEqual({ trip: LINK });
     expect(document.querySelector(".onboarding-context")).toBeNull();
   });
@@ -1084,7 +1081,9 @@ describe("registration from a trip's public page (the trip comes in from the add
     createFakeBackend({ join: TRIP });
     await reachOtpStep(JOIN);
     await enterCode();
-    await screen.findByRole("group", { name: "Your school's trip" });
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(storageIsEmpty()).toBe(true);
     expect(logged(LINK.trip)).toBe(false);
   });
@@ -1144,24 +1143,29 @@ describe("a returning parent following a trip's public page", () => {
   it("joins the new trip first, then opens a fresh form for it; last year's submission is kept", async () => {
     const be = createFakeBackend({ signedIn: true, form: lastYearsForm, join: NEW_TRIP });
     render(<App join={JOIN} />);
-    const group = await screen.findByRole("group", { name: "Your school's trip" });
-    expect(be.calls().map((c) => c.key)).toEqual([SESSION, ENROL, ONBOARDING]);
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
+    // session, enrol, GET onboarding, PUT onboarding (auto-advance creates the initial draft)
+    expect(be.calls().map((c) => c.key)).toEqual([SESSION, ENROL, ONBOARDING, "PUT /api/onboarding"]);
     expect(be.calls(ENROL)[0].body).toEqual({ trip: LINK });
-    expect(within(group).getByText("Japan 2027")).toBeInTheDocument();
     expect(document.querySelector(".onboarding-context")).toBeNull();
     expect(be.state.pastForms).toEqual([lastYearsForm]);
-    expect(be.state.form).toBeNull();
+    expect(be.state.form?.tourType).toBe("international"); // auto-created draft for the new trip
     expect(storageIsEmpty()).toBe(true);
   });
 
   it("a refresh on the trip's address keeps the same trip (joining again is a no-op)", async () => {
     const be = createFakeBackend({ signedIn: true, join: NEW_TRIP });
     const first = render(<App join={JOIN} />);
-    await screen.findByRole("group", { name: "Your school's trip" });
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     first.unmount(); // the page is reloaded
     render(<App join={JOIN} />);
-    const group = await screen.findByRole("group", { name: "Your school's trip" });
-    expect(within(group).getByText("Japan 2027")).toBeInTheDocument();
+    // second render: draft already exists, form wizard opens directly
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(be.calls(ENROL).map((c) => c.body.trip)).toEqual([LINK, LINK]);
     expect(be.state.pastForms).toEqual([]); // nothing was replaced by the second visit
   });
@@ -1194,7 +1198,9 @@ describe("a returning parent following a trip's public page", () => {
     render(<App join={JOIN} />);
     await screen.findByText(/couldn't add this trip. Check your connection/);
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    await screen.findByRole("group", { name: "Your school's trip" });
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(be.calls(ENROL)).toHaveLength(2);
     expect(storageIsEmpty()).toBe(true);
   });
@@ -1202,7 +1208,9 @@ describe("a returning parent following a trip's public page", () => {
   it("sends only the page's address words: no token, no trip or school id", async () => {
     const be = createFakeBackend({ signedIn: true, join: NEW_TRIP });
     render(<App join={JOIN} />);
-    await screen.findByRole("group", { name: "Your school's trip" });
+    // TourPicker is gone — form opens directly when tour type is fixed by the trip
+    await screen.findByRole("heading", { level: 2, name: "Personal details" });
+    expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
     expect(Object.keys(be.calls(ENROL)[0].body)).toEqual(["trip"]);
     expect(Object.keys(be.calls(ENROL)[0].body.trip).sort()).toEqual(["branch", "school", "trip"]);
   });

@@ -76,7 +76,7 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
         if (picked?.stop) return picked;
         return loadOnboarding({ signal: controller.signal, enrolmentId: picked });
       })
-      .then((data) => {
+      .then(async (data) => {
         if (data.stop) {
           setState(data.stop);
           return;
@@ -85,6 +85,12 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
         if (existingOnly && !data.form && !data.trip) {
           setState({ phase: "no-trip" });
           return;
+        }
+        // Tour type is determined by the trip: skip the TourPicker and create the initial draft immediately.
+        if (!data.form && data.trip?.tourType && data.definitions?.[data.trip.tourType]) {
+          const def = data.definitions[data.trip.tourType];
+          const form = await saveDraft({ tourType: data.trip.tourType, data: {}, currentSection: def.sections[0].id, version: null, enrolmentId: data.enrolmentId ?? undefined });
+          data = { ...data, form };
         }
         // Remember exactly which registration this is, so every save and the submit go to it.
         setState({ phase: "ready", ...data, enrolmentId: data.enrolmentId ?? (chosen === "legacy" ? "legacy" : null) });

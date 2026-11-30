@@ -76,11 +76,12 @@ describe("the trip this portal was customised for", () => {
     expect(screen.queryByRole("link", { name: "Register or log in" })).not.toBeInTheDocument();
   });
 
-  it("the root of the portal goes to its own trip page", async () => {
-    createFakeAdmin({ joinResponses: { [KEY]: reply(200, info("ABC School", "Jaipur")) } });
+  it("the root of the portal opens the auth page directly (no landing page)", async () => {
+    createFakeAdmin({ signedIn: false, joinResponses: { [KEY]: reply(200, info("ABC School", "Jaipur")) } });
     at("/");
-    expect(await screen.findByRole("link", { name: "Register or log in" })).toBeInTheDocument();
-    expect(screen.getByText("Jaipur Heritage Tour")).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Register" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Login" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Register or log in" })).not.toBeInTheDocument();
   });
 });
 
