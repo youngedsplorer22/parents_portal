@@ -163,13 +163,16 @@ export const ACK = Object.freeze({ declarationAccepted: true, declarationVersion
  * Call this after insertSchoolDetails or after any test that uses the new authorization model.
  * `salesIds` are staff_users.id values to assign.
  */
-export async function syncSchoolDetails(pool, tripId, { isDeployed = true, salesIds = [] } = {}) {
+export async function syncSchoolDetails(pool, tripId, { isDeployed = true, salesIds = [], templateKey = null } = {}) {
   const salesLiteral = salesIds.length
     ? `ARRAY[${salesIds.map((_, i) => `$${i + 2}`).join(",")}]::uuid[]`
     : "'{}'::uuid[]";
-  const params = [isDeployed, ...salesIds, tripId];
+  const params = [isDeployed, ...salesIds, tripId, templateKey];
+  const tkParam = `$${salesIds.length + 3}`;
   await pool.query(
-    `UPDATE school_details SET is_deployed = $1, sales_assigned = ${salesLiteral}, updated_at = clock_timestamp()
+    `UPDATE school_details SET is_deployed = $1, sales_assigned = ${salesLiteral},
+        template_key = CASE WHEN $1 THEN ${tkParam} ELSE NULL END,
+        updated_at = clock_timestamp()
        FROM trips t JOIN schools s ON s.id = t.school_id
       WHERE t.id = $${salesIds.length + 2}
         AND school_details.school_key = s.slug

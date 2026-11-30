@@ -88,7 +88,7 @@ describe("Sales reach only the deployment-configured trip", () => {
   beforeEach(async () => {
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
     // Both Sales users are explicitly assigned to tripA; this is the new many-to-many authorization model.
-    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]] });
+    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]], templateKey: "domestic_none" });
   });
 
   it("lists the deployment-configured trip, with just what an itinerary editor needs; both assigned Sales users see it", async () => {
@@ -116,7 +116,7 @@ describe("Sales reach only the deployment-configured trip", () => {
 describe("itinerary items", () => {
   beforeEach(async () => {
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
-    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]] });
+    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]], templateKey: "domestic_none" });
   });
 
   it("Sales add and edit items on the deployment-configured trip, in day order, with the author and times recorded", async () => {

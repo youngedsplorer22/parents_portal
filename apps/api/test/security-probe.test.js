@@ -131,7 +131,7 @@ describe("staff roles", () => {
     // Bind ownTrip as the deployment-configured trip; explicitly assign both Sales users (many-to-many model).
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [ownTrip.id]);
     const { rows: saleRows } = await pool.query("SELECT id FROM staff_users WHERE role = 'sales' AND disabled_at IS NULL");
-    await syncSchoolDetails(pool, ownTrip.id, { isDeployed: true, salesIds: saleRows.map((r) => r.id) });
+    await syncSchoolDetails(pool, ownTrip.id, { isDeployed: true, templateKey: "domestic_none", salesIds: saleRows.map((r) => r.id) });
     assert.equal((await one.as.get(`/api/admin/trips/${ownTrip.id}/itinerary`)).status, 200);
     assert.equal((await two.as.get(`/api/admin/trips/${ownTrip.id}/itinerary`)).status, 200, "both assigned Sales users see the deployed trip");
     // Schools, trips and admin routes are still inaccessible to any Sales user

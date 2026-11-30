@@ -251,8 +251,8 @@ describe("no public way to create staff, and write protections", () => {
     // The trip was inserted directly (bypassing dual-write), so create school_details manually.
     const { rows: [adminRow] } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = $1", [ADMIN]);
     await pool.query(
-      `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, is_deployed, sales_assigned)
-       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', true, ARRAY[$1]::uuid[])`,
+      `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, template_key, is_deployed, sales_assigned)
+       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', 'domestic_none', true, ARRAY[$1]::uuid[])`,
       [adminRow.id],
     );
     const bad = await as.post(`/api/admin/trips/${trip}/itinerary`, { dayNumber: 1, title: "Cross site" }, { headers: { origin: "https://evil.example" } });
