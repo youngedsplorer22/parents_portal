@@ -157,7 +157,7 @@ describe("the Sales allowlist and assignments, end to end", () => {
     assert.match(await run("sales:list"), /priya\.sales@company\.example\s+active\s+Priya Sales/);
   });
 
-  it("all active Sales users see the deployment's bound trip; no individual assignment is needed", async () => {
+  it("only explicitly assigned Sales users see a trip; portal:bind + sales:assign together grant access", async () => {
     for (const [e, n] of [["a@company.example", "A"], ["b@company.example", "B"]]) {
       await run("sales:allow", "--email", e, "--name", n);
       await h.staffSetPassword(e, "a-strong-pass-123");
@@ -169,13 +169,30 @@ describe("the Sales allowlist and assignments, end to end", () => {
     assert.equal((await a.as.get("/api/admin/itinerary/trips")).body.trips.length, 0);
     assert.equal((await b.as.get("/api/admin/itinerary/trips")).body.trips.length, 0);
 
-    // After portal:bind, ALL authenticated Sales accounts see the same deployed trip with no assignment rows
+    // After portal:bind only, still no trips (requires explicit assignment)
     await run("portal:bind", WORDS);
-    assert.equal((await a.as.get("/api/admin/itinerary/trips")).body.trips.length, 1);
-    assert.equal((await b.as.get("/api/admin/itinerary/trips")).body.trips.length, 1, "both Sales users see the deployment trip");
+    assert.equal((await a.as.get("/api/admin/itinerary/trips")).body.trips.length, 0, "portal:bind alone is not enough; assignment required");
+    assert.equal((await b.as.get("/api/admin/itinerary/trips")).body.trips.length, 0);
+
+    // After sales:assign for A only, A sees the trip but B still cannot
+    await run("sales:assign", WORDS, "--email", "a@company.example");
+    assert.equal((await a.as.get("/api/admin/itinerary/trips")).body.trips.length, 1, "A is assigned and deployed: sees the trip");
+    assert.equal((await b.as.get("/api/admin/itinerary/trips")).body.trips.length, 0, "B not yet assigned: cannot see it");
+
+    // A can read and write the itinerary; B cannot
     const jaipur = (await a.as.get("/api/admin/itinerary/trips")).body.trips[0];
     assert.equal((await a.as.post(`/api/admin/trips/${jaipur.id}/itinerary`, { dayNumber: 1, title: "Arrive" })).status, 201);
-    assert.equal((await b.as.get(`/api/admin/trips/${jaipur.id}/itinerary`)).body.items.length, 1, "both Sales people see the one itinerary");
+    assert.equal((await b.as.get(`/api/admin/trips/${jaipur.id}/itinerary`)).status, 403, "B cannot read the itinerary");
+
+    // After assigning B too, both can see it
+    await run("sales:assign", WORDS, "--email", "b@company.example");
+    assert.equal((await b.as.get("/api/admin/itinerary/trips")).body.trips.length, 1, "B now assigned: sees the trip");
+    assert.equal((await b.as.get(`/api/admin/trips/${jaipur.id}/itinerary`)).body.items.length, 1, "B can read the itinerary");
+
+    // sales:unassign removes access immediately
+    await run("sales:unassign", WORDS, "--email", "a@company.example");
+    assert.equal((await a.as.get("/api/admin/itinerary/trips")).body.trips.length, 0, "A unassigned: no longer sees the trip");
+    assert.equal((await a.as.get(`/api/admin/trips/${jaipur.id}/itinerary`)).status, 403, "A cannot access after unassign");
   });
 
   it("disabling a Sales user immediately revokes sessions; re-enabling allows sign-in again", async () => {
@@ -308,7 +325,7 @@ describe("removing the old admin accounts", () => {
 describe("developer help", () => {
   it("prints every command and never mentions a password argument", async () => {
     const out = await run("help");
-    for (const c of ["trip:create", "trip:open", "trip:close", "trip:config", "portal:bind", "portal:status", "sales:allow", "sales:disable", "sales:enable", "admin:remove", "audit:list"]) assert.ok(out.includes(c), c);
+    for (const c of ["trip:create", "trip:open", "trip:close", "trip:config", "portal:bind", "portal:status", "sales:allow", "sales:disable", "sales:enable", "sales:assign", "sales:unassign", "admin:remove", "audit:list"]) assert.ok(out.includes(c), c);
     assert.doesNotMatch(out, /--password/);
   });
   it("an unknown command is refused in plain words", async () => {

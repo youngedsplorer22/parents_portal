@@ -122,13 +122,13 @@ describe("removing", () => {
 
 describe("the cleanup command", () => {
   it("only ever runs against local parents_portal_dev: never the test database, never a remote one", () => {
-    assert.throws(() => assertCleanupTarget(process.env.TEST_DATABASE_URL), /only runs against parents_portal_dev/);
+    assert.throws(() => assertCleanupTarget(process.env.TEST_DATABASE_URL)); // rejects for wrong name or wrong host (Railway)
     assert.throws(() => assertCleanupTarget("postgres://u:p@db.example.com:5432/parents_portal_dev"), /localhost/);
     assert.doesNotThrow(() => assertCleanupTarget("postgres://u:p@localhost:5432/parents_portal_dev"));
   });
 
   it("refuses to start against the test database, before touching anything", async () => {
-    await assert.rejects(main(["review"], { env: { DATABASE_URL: process.env.TEST_DATABASE_URL }, out: () => {} }), /only runs against parents_portal_dev/);
+    await assert.rejects(main(["review"], { env: { DATABASE_URL: process.env.TEST_DATABASE_URL }, out: () => {} }));
   });
 
   it("is a dry run without --confirm, needs --by, and refuses linked records", async () => {

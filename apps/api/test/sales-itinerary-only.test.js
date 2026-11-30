@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { startApp } from "./harness.js";
-import { createTestPool, registrationFields, resetTables, slugsOf } from "./helpers.js";
+import { createTestPool, registrationFields, resetTables, slugsOf, syncSchoolDetails } from "./helpers.js";
 
 // Sales are itinerary-only: they may add and edit itinerary items, only for the trip the deployment is configured for
 // (portal_deployments). Every other staff route is admin-only. These tests call the API directly, so they prove the
@@ -87,22 +87,24 @@ describe("Sales may use only the itinerary routes: every other staff address doe
 describe("Sales reach only the deployment-configured trip", () => {
   beforeEach(async () => {
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
+    // Both Sales users are explicitly assigned to tripA; this is the new many-to-many authorization model.
+    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]] });
   });
 
-  it("lists the deployment-configured trip, with just what an itinerary editor needs; both Sales users see it", async () => {
+  it("lists the deployment-configured trip, with just what an itinerary editor needs; both assigned Sales users see it", async () => {
     const res = await salesA.as.get("/api/admin/itinerary/trips");
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.trips.map((t) => t.id), [tripA.id]);
     assert.deepEqual(Object.keys(res.body.trips[0]).sort(), ["academicYear", "destination", "id", "itineraryCount", "schoolBranch", "schoolName", "status", "title", "tourType"]);
-    assert.deepEqual((await salesB.as.get("/api/admin/itinerary/trips")).body.trips.map((t) => t.id), [tripA.id], "salesB also sees the deployment-configured trip");
+    assert.deepEqual((await salesB.as.get("/api/admin/itinerary/trips")).body.trips.map((t) => t.id), [tripA.id], "salesB also sees the trip because they are explicitly assigned");
   });
 
   it("403 on a trip not configured for this deployment, and a trip that does not exist looks the same", async () => {
     const own = (await add(salesA, tripA)).body.item;
-    // salesB can access the deployment-configured trip (no assignment needed)
-    assert.equal((await items(salesB, tripA)).status, 200, "salesB can access the deployment-configured trip");
-    // tripB is domestic_payment — a different deployment, inaccessible
-    assert.equal((await items(salesA, tripB)).status, 403, "trip not in this deployment");
+    // salesB is assigned to tripA and can access it
+    assert.equal((await items(salesB, tripA)).status, 200, "salesB can access tripA because they are assigned");
+    // tripB is domestic_payment — a different deployment, inaccessible (and unassigned)
+    assert.equal((await items(salesA, tripB)).status, 403, "trip not deployed and unassigned");
     assert.equal((await add(salesA, tripB)).status, 403);
     assert.equal((await items(salesA, { id: "00000000-0000-4000-8000-000000000000" })).status, 403, "unknown id: no hint whether a trip exists");
     assert.equal((await items(salesA, { id: "not-a-uuid" })).status, 403);
@@ -114,6 +116,7 @@ describe("Sales reach only the deployment-configured trip", () => {
 describe("itinerary items", () => {
   beforeEach(async () => {
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
+    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]] });
   });
 
   it("Sales add and edit items on the deployment-configured trip, in day order, with the author and times recorded", async () => {

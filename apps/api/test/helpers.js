@@ -5,13 +5,28 @@ export function createTestPool() {
   const raw = process.env.TEST_DATABASE_URL;
   if (!raw) throw new Error("TEST_DATABASE_URL is not set (run via `npm test`)");
   const url = new URL(raw);
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.pathname !== "/parents_portal_test") {
-    throw new Error("Refusing to run tests: TEST_DATABASE_URL must be local and use parents_portal_test");
+  const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  const isRailwayTestDb = process.env.ALLOW_RAILWAY_TEST_DATABASE === "true";
+  if (url.pathname !== "/parents_portal_test") {
+    throw new Error("Refusing to run tests: TEST_DATABASE_URL must use database parents_portal_test");
+  }
+  if (!isLocal && !isRailwayTestDb) {
+    throw new Error("Refusing to run tests: TEST_DATABASE_URL must be local, or set ALLOW_RAILWAY_TEST_DATABASE=true for a Railway test database");
   }
   return new pg.Pool({ connectionString: raw, max: 10 });
 }
 
-export const resetTables = (pool) => pool.query("TRUNCATE audit_log, trip_link_lookups, trip_live_locations, trip_enrolments, trip_links, trips, schools, staff_login_attempts, staff_sessions, staff_users, onboarding_forms, auth_sessions, password_login_attempts, parent_registrations, email_otps, email_verification_tokens, drive_folders, registration_pdfs CASCADE");
+export async function resetTables(pool) {
+  const sql = "TRUNCATE audit_log, trip_link_lookups, trip_live_locations, trip_enrolments, trip_links, trips, schools, staff_login_attempts, staff_sessions, staff_users, onboarding_forms, auth_sessions, password_login_attempts, parent_registrations, email_otps, email_verification_tokens, drive_folders, registration_pdfs, school_details, onboarding_details, login_details CASCADE";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      return await pool.query(sql);
+    } catch (err) {
+      if (err.code === "40P01" && attempt < 4) continue; // deadlock: retry
+      throw err;
+    }
+  }
+}
 
 /** Controllable clock. clock() returns a Date; clock.advance(ms) moves time forward. */
 export function fakeClock(startMs = Date.now()) {
@@ -141,3 +156,24 @@ export function slugsOf(trip) {
 
 /** What a final submission must carry besides the version: the accepted declaration and a typed signature. */
 export const ACK = Object.freeze({ declarationAccepted: true, declarationVersion: "2026-10-v1", signatureName: "Asha Rao" });
+
+/**
+ * Sets is_deployed and sales_assigned on the school_details row for a trip (created by the dual-write in createTrip).
+ * Call this after insertSchoolDetails or after any test that uses the new authorization model.
+ * `salesIds` are staff_users.id values to assign.
+ */
+export async function syncSchoolDetails(pool, tripId, { isDeployed = true, salesIds = [] } = {}) {
+  const salesLiteral = salesIds.length
+    ? `ARRAY[${salesIds.map((_, i) => `$${i + 2}`).join(",")}]::uuid[]`
+    : "'{}'::uuid[]";
+  const params = [isDeployed, ...salesIds, tripId];
+  await pool.query(
+    `UPDATE school_details SET is_deployed = $1, sales_assigned = ${salesLiteral}, updated_at = clock_timestamp()
+       FROM trips t JOIN schools s ON s.id = t.school_id
+      WHERE t.id = $${salesIds.length + 2}
+        AND school_details.school_key = s.slug
+        AND school_details.branch_key = COALESCE(s.branch_slug, 'main')
+        AND school_details.trip_key = t.slug`,
+    params,
+  );
+}

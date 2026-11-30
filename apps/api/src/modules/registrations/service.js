@@ -2,6 +2,7 @@ import { withTransaction } from "../../db/transaction.js";
 import { AppError } from "../email-otp/errors.js";
 import { emailAlreadyRegisteredError, verificationRequiredError } from "./errors.js";
 import { insertEnrolment } from "../enrolments/repository.js";
+import { roleKey } from "../onboarding/definitions.js";
 import * as repo from "./repository.js";
 
 const PURPOSE = "registration";
@@ -73,7 +74,43 @@ export function createRegistrationService({ db, emailOtp, sessions, passwords, c
           tripId: trip?.tripId,
         });
         await repo.insertPasswordCredential(client, row.id, passwordHash);
-        if (trip) await insertEnrolment(client, { registrationId: row.id, tripId: trip.tripId });
+
+        // Dual-write: insert into login_details (Phase 3; password credential already in password_credentials)
+        const ldInsert = await client.query(
+          `INSERT INTO login_details (email_normalized, role, first_name, last_name, phone, password_hash, email_verified_at)
+           VALUES ($1, 'parent', $2, $3, $4, $5, $6)
+           ON CONFLICT (email_normalized) DO NOTHING RETURNING id`,
+          [fields.email, fields.firstName, fields.lastName, fields.phone, passwordHash, token.verifiedAt],
+        );
+        let loginId = ldInsert.rows[0]?.id ?? null;
+        if (!loginId) {
+          const existing = await client.query("SELECT id FROM login_details WHERE email_normalized = $1", [fields.email]);
+          loginId = existing.rows[0]?.id ?? null;
+        }
+
+        if (trip) {
+          await insertEnrolment(client, { registrationId: row.id, tripId: trip.tripId });
+          // Dual-write: insert into onboarding_details when there is a trip enrolment
+          if (loginId) {
+            const { rows: slugRows } = await client.query(
+              "SELECT t.slug AS trip_key, s.slug AS school_key, COALESCE(s.branch_slug, 'main') AS branch_key, t.tour_type, t.payment_mode FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1",
+              [trip.tripId],
+            );
+            if (slugRows[0]) {
+              const participantRole = roleKey(fields.role);
+              if (participantRole) {
+                await client.query(
+                  `INSERT INTO onboarding_details (login_id, school_key, branch_key, trip_key, participant_role, registration_ip, registered_at, tour_type, payment_mode)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                   ON CONFLICT DO NOTHING`,
+                  [loginId, slugRows[0].school_key, slugRows[0].branch_key, slugRows[0].trip_key,
+                   participantRole, ip ?? null, row.created_at, slugRows[0].tour_type, slugRows[0].payment_mode],
+                );
+              }
+            }
+          }
+        }
+
         const session = await sessions.createSessionIn(client, row.id);
         return { id: row.id, email: fields.email, createdAt: row.created_at, session };
       } catch (err) {

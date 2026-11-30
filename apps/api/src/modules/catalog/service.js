@@ -216,9 +216,10 @@ export function createCatalogService({ db, config }) {
   /** Always created as a draft; the status and template are never taken from the client. */
   async function createTrip(actor, schoolId, input) {
     return withTransaction(db, async (client) => {
-      const { rows: schools } = await client.query("SELECT id, status, created_by FROM schools WHERE id = $1 FOR SHARE", [schoolId]);
+      const { rows: schools } = await client.query("SELECT id, status, created_by, slug, branch_slug, name, branch FROM schools WHERE id = $1 FOR SHARE", [schoolId]);
       if (!schools[0] || !mayManage(actor, schools[0].created_by)) throw notFoundError();
       if (schools[0].status !== "active") throw schoolArchivedError();
+      const school = schools[0];
       // The trip's address word is fixed now (unique within the school) and never changes on a rename.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`trip-slug:${schoolId}`]);
       const base = slugify(input.title, "trip");
@@ -228,6 +229,14 @@ export function createCatalogService({ db, config }) {
         `INSERT INTO trips (school_id, title, tour_type, destination, academic_year, payment_mode, opens_at, closes_at, created_by, slug)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
         [schoolId, input.title, input.tourType, input.destination ?? null, input.academicYear ?? null, input.paymentMode, input.opensAt ?? null, input.closesAt ?? null, actor.id, slug],
+      );
+      await client.query(
+        `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, branch_name, trip_title, tour_type, destination, payment_mode, academic_year, opens_at, closes_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         ON CONFLICT (school_key, branch_key, trip_key) DO NOTHING`,
+        [school.slug, school.branch_slug ?? "main", slug, school.name, school.branch ?? null,
+         input.title, input.tourType, input.destination ?? null, input.paymentMode,
+         input.academicYear ?? null, input.opensAt ?? null, input.closesAt ?? null],
       );
       await recordAudit(client, actor, "trip.create", "trip", rows[0].id, {
         title: input.title,
@@ -242,7 +251,7 @@ export function createCatalogService({ db, config }) {
   async function updateTrip(actor, id, patch) {
     await withTransaction(db, async (client) => {
       const { rows } = await client.query(
-        "SELECT t.*, s.created_by AS school_created_by FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
+        "SELECT t.*, s.created_by AS school_created_by, s.slug AS school_slug, COALESCE(s.branch_slug, 'main') AS school_branch_slug FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
         [id],
       );
       const trip = rows[0];
@@ -269,6 +278,13 @@ export function createCatalogService({ db, config }) {
           WHERE id = $1`,
         [id, merged.title, merged.tourType, merged.paymentMode, merged.destination ?? null, merged.opensAt ?? null, merged.closesAt ?? null, merged.academicYear ?? null],
       );
+      await client.query(
+        `UPDATE school_details SET trip_title = $4, tour_type = $5, payment_mode = $6, destination = $7,
+                                   academic_year = $8, opens_at = $9, closes_at = $10, updated_at = clock_timestamp()
+          WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3`,
+        [trip.school_slug, trip.school_branch_slug, trip.slug, merged.title, merged.tourType, merged.paymentMode,
+         merged.destination ?? null, merged.academicYear ?? null, merged.opensAt ?? null, merged.closesAt ?? null],
+      );
       await recordAudit(client, actor, "trip.update", "trip", id, {
         title: merged.title,
         tourType: merged.tourType,
@@ -281,7 +297,7 @@ export function createCatalogService({ db, config }) {
   async function changeTripStatus(actor, id, status) {
     await withTransaction(db, async (client) => {
       const { rows } = await client.query(
-        "SELECT t.id, t.status, s.status AS school_status, s.created_by AS school_created_by FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
+        "SELECT t.id, t.slug, t.status, s.status AS school_status, s.created_by AS school_created_by, s.slug AS school_slug, COALESCE(s.branch_slug, 'main') AS school_branch_slug FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
         [id],
       );
       const trip = rows[0];
@@ -291,6 +307,13 @@ export function createCatalogService({ db, config }) {
       if (!allowedRoles.includes(actor.role)) throw forbiddenError();
       if (status === "active" && trip.school_status !== "active") throw schoolArchivedError();
       await client.query("UPDATE trips SET status = $2, updated_at = clock_timestamp() WHERE id = $1", [id, status]);
+      await client.query(
+        `UPDATE school_details SET status = $4,
+            archived_at = CASE WHEN $4 = 'archived' THEN COALESCE(archived_at, clock_timestamp()) ELSE NULL END,
+            updated_at = clock_timestamp()
+          WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3`,
+        [trip.school_slug, trip.school_branch_slug, trip.slug, status],
+      );
       await recordAudit(client, actor, "trip.status_change", "trip", id, { from: trip.status, to: status });
     });
     return getTrip(id);
@@ -303,13 +326,18 @@ export function createCatalogService({ db, config }) {
   async function setPublicRegistration(actor, id, enabled) {
     await withTransaction(db, async (client) => {
       const { rows } = await client.query(
-        "SELECT t.id, t.status, t.public_registration, s.created_by AS school_created_by FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
+        "SELECT t.id, t.slug, t.status, t.public_registration, s.created_by AS school_created_by, s.slug AS school_slug, COALESCE(s.branch_slug, 'main') AS school_branch_slug FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
         [id],
       );
       if (!rows[0] || !mayManage(actor, rows[0].school_created_by)) throw notFoundError();
       if (rows[0].status === "archived") throw invalidTransitionError("archived", "changed");
       if (rows[0].public_registration === enabled) return; // nothing to change, nothing to audit
       await client.query("UPDATE trips SET public_registration = $2, updated_at = clock_timestamp() WHERE id = $1", [id, enabled]);
+      await client.query(
+        `UPDATE school_details SET public_registration = $4, updated_at = clock_timestamp()
+          WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3`,
+        [rows[0].school_slug, rows[0].school_branch_slug, rows[0].slug, enabled],
+      );
       await recordAudit(client, actor, enabled ? "trip.public_on" : "trip.public_off", "trip", id, { publicRegistration: enabled });
     });
     return getTrip(id);

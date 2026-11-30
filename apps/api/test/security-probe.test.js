@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { startApp } from "./harness.js";
-import { createTestPool, registrationFields, resetTables, slugsOf } from "./helpers.js";
+import { createTestPool, registrationFields, resetTables, slugsOf, syncSchoolDetails } from "./helpers.js";
 
 // An independent attacker's view of the running app (isolated test database, fake mail sender): who can reach what,
 // whether one person can reach another's data, and whether the one-time email code can be abused.
@@ -128,10 +128,12 @@ describe("staff roles", () => {
     const one = await h.staffUser({ email: "sales1@example.com", role: "sales", name: "Sam Sales" });
     const two = await h.staffUser({ email: "sales2@example.com", role: "sales", name: "Sia Sales" });
     const ownTrip = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "One Trip", tourType: "domestic", paymentMode: "none" })).body.trip;
-    // Bind ownTrip as the deployment-configured trip; all Sales users can read its itinerary
+    // Bind ownTrip as the deployment-configured trip; explicitly assign both Sales users (many-to-many model).
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [ownTrip.id]);
+    const { rows: saleRows } = await pool.query("SELECT id FROM staff_users WHERE role = 'sales' AND disabled_at IS NULL");
+    await syncSchoolDetails(pool, ownTrip.id, { isDeployed: true, salesIds: saleRows.map((r) => r.id) });
     assert.equal((await one.as.get(`/api/admin/trips/${ownTrip.id}/itinerary`)).status, 200);
-    assert.equal((await two.as.get(`/api/admin/trips/${ownTrip.id}/itinerary`)).status, 200, "all Sales see the deployment-configured trip");
+    assert.equal((await two.as.get(`/api/admin/trips/${ownTrip.id}/itinerary`)).status, 200, "both assigned Sales users see the deployed trip");
     // Schools, trips and admin routes are still inaccessible to any Sales user
     assert.equal((await one.as.get(`/api/admin/trips/${ownTrip.id}`)).status, 404);
     assert.equal((await one.as.get("/api/admin/schools")).status, 404);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { startApp } from "./harness.js";
 import { startFakeDrive } from "./fake-drive.js";
-import { createTestPool, registrationFields, resetTables, slugsOf } from "./helpers.js";
+import { createTestPool, registrationFields, resetTables, slugsOf, syncSchoolDetails } from "./helpers.js";
 
 // Trip document uploads: Sales can upload itinerary, insurance, and transport documents to a trip's
 // Drive folder. Single-document types (itinerary, insurance) replace the previous file on re-upload.
@@ -42,6 +42,8 @@ beforeEach(async () => {
   tripA = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Jaipur 2027", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
   tripB = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Goa 2027", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
   await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
+  const { rows: salesIds } = await pool.query("SELECT id FROM staff_users WHERE role = 'sales' AND disabled_at IS NULL ORDER BY email_normalized");
+  await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: salesIds.map((r) => r.id) });
 });
 
 afterEach(async () => {
@@ -281,6 +283,8 @@ describe("Drive failure handling", () => {
     const school2 = (await admin2.as.post("/api/admin/schools", { name: "No Drive School" })).body.school;
     const trip2 = (await admin2.as.post(`/api/admin/schools/${school2.id}/trips`, { title: "Trip", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [trip2.id]);
+    const { rows: [s2row] } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = 'sales2@example.com'");
+    await syncSchoolDetails(pool, trip2.id, { isDeployed: true, salesIds: [s2row.id] });
 
     const res = await upload(sales2, trip2, "itinerary", PDF);
     assert.equal(res.status, 503);
@@ -309,6 +313,8 @@ describe("portal-key-based access", () => {
     const school2 = (await admin2.as.post("/api/admin/schools", { name: "Portal Key School" })).body.school;
     tripC = (await admin2.as.post(`/api/admin/schools/${school2.id}/trips`, { title: "Jaipur 2027", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripC.id]);
+    const { rows: [sCrow] } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = 'sales-c@example.com'");
+    await syncSchoolDetails(pool, tripC.id, { isDeployed: true, salesIds: [sCrow.id] });
   });
   afterEach(async () => {
     await h2.close();

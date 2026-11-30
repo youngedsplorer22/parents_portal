@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { STAFF_PASSWORD, startApp } from "./harness.js";
-import { createTestPool, resetTables } from "./helpers.js";
+import { createTestPool, resetTables, syncSchoolDetails } from "./helpers.js";
 
 const pool = createTestPool();
 const apps = [];
@@ -248,6 +248,13 @@ describe("no public way to create staff, and write protections", () => {
     const school = (await pool.query("INSERT INTO schools (name, name_normalized, slug, branch_slug) VALUES ('S', 's', 's', 'main') RETURNING id")).rows[0].id;
     const trip = (await pool.query("INSERT INTO trips (school_id, title, tour_type, payment_mode, slug) VALUES ($1, 'T', 'domestic', 'none', 't') RETURNING id", [school])).rows[0].id;
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [trip]);
+    // The trip was inserted directly (bypassing dual-write), so create school_details manually.
+    const { rows: [adminRow] } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = $1", [ADMIN]);
+    await pool.query(
+      `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, is_deployed, sales_assigned)
+       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', true, ARRAY[$1]::uuid[])`,
+      [adminRow.id],
+    );
     const bad = await as.post(`/api/admin/trips/${trip}/itinerary`, { dayNumber: 1, title: "Cross site" }, { headers: { origin: "https://evil.example" } });
     assert.equal(bad.status, 403);
     assert.equal(bad.body.error.code, "CROSS_SITE_REQUEST");

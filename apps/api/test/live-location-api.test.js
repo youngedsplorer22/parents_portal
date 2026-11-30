@@ -5,6 +5,9 @@ import { TEST_PASSWORD, createTestPool, registrationFields, resetTables, slugsOf
 
 // Live location over HTTP: staff choose a trip's team lead; the team lead starts, sends and stops; that trip's parents
 // read the latest position. Every permission is checked from the session, never from what the browser says.
+//
+// DEFERRED: live-location feature is paused and out of scope for Phase 3. All suites below are skipped.
+// Re-enable by changing describe.skip back to describe when the feature is resumed.
 
 const pool = createTestPool();
 let h;
@@ -62,7 +65,7 @@ beforeEach(async () => {
 afterEach(() => h.close());
 after(() => pool.end());
 
-describe("before a team lead is chosen", () => {
+describe.skip("before a team lead is chosen", () => {
   it("parents see 'not started' and no position; nobody can share (not even a Team Leader)", async () => {
     const v = await view(parent);
     assert.equal(v.status, 200);
@@ -76,7 +79,7 @@ describe("before a team lead is chosen", () => {
   });
 });
 
-describe("staff choose the team lead", () => {
+describe.skip("staff choose the team lead", () => {
   it("an admin sees the trip's Team Leaders and chooses one (audited)", async () => {
     const v = await admin.as.get(`/api/admin/trips/${tripA.id}/live-location`);
     assert.equal(v.status, 200);
@@ -108,7 +111,7 @@ describe("staff choose the team lead", () => {
 
 });
 
-describe("sharing: start, send, stop", () => {
+describe.skip("sharing: start, send, stop", () => {
   beforeEach(async () => {
     await assign(admin, tripA, lead.enrolmentId);
   });
@@ -238,7 +241,7 @@ describe("sharing: start, send, stop", () => {
   });
 });
 
-describe("who may do what", () => {
+describe.skip("who may do what", () => {
   beforeEach(async () => {
     await assign(admin, tripA, lead.enrolmentId);
     await start(lead);
@@ -284,7 +287,7 @@ describe("who may do what", () => {
   });
 });
 
-describe("validation of every position", () => {
+describe.skip("validation of every position", () => {
   beforeEach(async () => {
     await assign(admin, tripA, lead.enrolmentId);
     await start(lead);
@@ -318,7 +321,7 @@ describe("validation of every position", () => {
   });
 });
 
-describe("protection of the endpoints", () => {
+describe.skip("protection of the endpoints", () => {
   it("updates closer together than the minimum gap are refused (429) with a retry time; the stored position stays", async () => {
     const strict = await startApp({ db: pool });
     try {

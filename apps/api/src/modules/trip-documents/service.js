@@ -31,23 +31,37 @@ const documentNotFoundError = () => new AppError(404, "DOCUMENT_NOT_FOUND", "Doc
 
 /**
  * Trip document upload and management, for Sales.
- * Authorization: same portal_deployments gate as the itinerary service.
+ * Authorization: same school_details.sales_assigned gate as the itinerary service.
+ * A Sales user may manage documents only for trips explicitly assigned to them.
  * Drive: uses the same Google Drive account as registration PDFs, under a "Trip Documents" folder.
  */
 export function createTripDocumentsService({ db, drive, deploymentTemplateKey = null, rootName = "Young Edsplorer" }) {
   const configured = Boolean(drive);
 
-  async function resolveDeploymentTrip(q, portalTemplateKey = null) {
-    const templateKey = portalTemplateKey ?? deploymentTemplateKey;
-    if (!templateKey) return null;
-    const { rows } = await q.query("SELECT trip_id FROM portal_deployments WHERE template_key = $1", [templateKey]);
-    return rows[0]?.trip_id ?? null;
-  }
-
+  /**
+   * Throws unless `actor` is a Sales user and `tripId` is in a school_details row that lists actor.id in
+   * sales_assigned. When portalTemplateKey is set, the row must also be the portal's deployed trip.
+   * Unknown, malformed and unassigned trips all return the same 403.
+   */
   async function authorizeTrip(q, actor, tripId, portalTemplateKey = null) {
     if (actor?.role !== "sales" || typeof tripId !== "string" || !UUID.test(tripId)) throw forbiddenError();
-    const deployedTripId = await resolveDeploymentTrip(q, portalTemplateKey);
-    if (!deployedTripId || deployedTripId !== tripId) throw forbiddenError();
+    const templateKey = portalTemplateKey ?? deploymentTemplateKey;
+    const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $3" : "";
+    const params = templateKey ? [tripId, actor.id, templateKey] : [tripId, actor.id];
+    const { rows } = await q.query(
+      `SELECT 1
+         FROM trips t
+         JOIN schools s ON s.id = t.school_id
+         JOIN school_details sd
+           ON sd.school_key = s.slug
+          AND sd.branch_key = COALESCE(s.branch_slug, 'main')
+          AND sd.trip_key = t.slug
+        WHERE t.id = $1
+          AND $2 = ANY(sd.sales_assigned)
+          ${deploymentClause}`,
+      params,
+    );
+    if (rows.length === 0) throw forbiddenError();
   }
 
   // --- Drive folder management -----------------------------------------------------------------------------------

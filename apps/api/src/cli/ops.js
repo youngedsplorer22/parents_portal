@@ -41,6 +41,8 @@ export const HELP = `Developer commands (npm run ops -- <command> ...)
     sales:allow --email name@company.com --name "Full Name"   Adds the exact address; its owner then sets a password.
     sales:list
     sales:disable <email>   |   sales:enable <email>
+    sales:assign <school>/<branch>/<trip> --email name@company.com   Assigns a Sales user to a specific trip.
+    sales:unassign <school>/<branch>/<trip> --email name@company.com Removes a Sales user from a specific trip.
 
   Cleanup and records
     admin:remove [--apply --confirm <database name>]   Lists, or with --apply deletes, the old admin accounts, their sessions and the audit rows they wrote. Nothing else.
@@ -238,6 +240,22 @@ export function createOps({ db, env = {}, user = "developer" }) {
       await findSales(positional[0]);
       await setStaffDisabled(db, { email: positional[0], disabled: false });
       out(`Enabled ${positional[0]}.`);
+    },
+
+    async "sales:assign"({ positional, flags }, out) {
+      if (!flags.email) throw new OpsError("--email is required.");
+      const t = await findTrip(positional[0]);
+      const salesUser = await findSales(flags.email);
+      await operations.assignSales(actor, t.id, salesUser.id);
+      out(`Assigned ${salesUser.email_normalized} to ${words(t)}. They can now manage this trip's itinerary and documents.`);
+    },
+
+    async "sales:unassign"({ positional, flags }, out) {
+      if (!flags.email) throw new OpsError("--email is required.");
+      const t = await findTrip(positional[0]);
+      const salesUser = await findSales(flags.email);
+      await operations.unassignSales(actor, t.id, salesUser.id);
+      out(`Removed ${salesUser.email_normalized} from ${words(t)}.`);
     },
 
     async "admin:remove"({ flags }, out, ctx) {

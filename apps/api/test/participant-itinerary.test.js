@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { startApp } from "./harness.js";
-import { createTestPool, registrationFields, resetTables, slugsOf } from "./helpers.js";
+import { createTestPool, registrationFields, resetTables, slugsOf, syncSchoolDetails } from "./helpers.js";
 
 // A participant (Student, Teacher or Team Lead) reads the itinerary of THEIR OWN registration's trip, read-only, even after the
 // trip is closed. The server finds the trip from the registration; the browser cannot name a trip or another person's id.
@@ -26,8 +26,10 @@ beforeEach(async () => {
     await admin.as.post(`/api/admin/trips/${t.id}/status`, { status: "active" });
     await admin.as.post(`/api/admin/trips/${t.id}/public-registration`, { enabled: true });
   }
-  // Bind tripA as the deployment-configured trip for this portal (deployment key, not individual assignment, controls access)
+  // Bind tripA as the deployment-configured trip for this portal; also assign the sales user (many-to-many model).
   await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
+  const { rows: [salesRow] } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = 'sales@company.example'");
+  await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [salesRow.id] });
 });
 afterEach(() => h.close());
 after(() => pool.end());

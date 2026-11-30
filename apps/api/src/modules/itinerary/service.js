@@ -17,42 +17,55 @@ const itemView = (r) => ({
 const ITEM_COLUMNS = "id, trip_id, day_number, position, title, details, created_at, updated_at";
 
 /**
- * The itinerary, for Sales. Who may do what is decided HERE, from req.staff (set by requireStaff, never from the request):
- * a Sales user may read and write the itinerary of the ONE trip the deployment is configured for (portal_deployments),
- * and nothing else. The trip is resolved from either the portal key (set by portalIdentity middleware on the request,
- * i.e. for combined public+staff deployments) or the deploymentTemplateKey config (for staff-only deployments).
- * A Sales user asking for a trip that is not the deployment's trip (or one that does not exist) gets the same 403,
- * so the answer does not reveal which trips exist. (Portal bindings are developer commands: operations.js.)
+ * The itinerary, for Sales. Authorization is decided HERE, from req.staff (set by requireStaff, never from the request).
+ * A Sales user may read and write the itinerary of any trip they are explicitly assigned to (school_details.sales_assigned).
+ * When a portal template key is in scope (from the x-portal-key header or STAFF_DEPLOYMENT_TEMPLATE_KEY env var), the trip
+ * must also be the one deployed for that template (school_details.is_deployed = true for that template_key). A Sales user
+ * asking for a trip they are not assigned to, or a trip that is not this portal's deployed trip, gets the same 403, so the
+ * answer does not reveal which trips exist. (Trip assignments are developer operations: operations.js.)
  */
 export function createItineraryService({ db, deploymentTemplateKey = null }) {
-  /** Returns the trip_id the deployment is currently configured for, or null if not configured / not bound.
-   * `portalTemplateKey` (from req.portal, set by portalIdentity from x-portal-key) takes precedence over
-   * the deploymentTemplateKey env var, so combined public+staff deployments need no extra env var. */
-  async function resolveDeploymentTrip(q, portalTemplateKey = null) {
-    const templateKey = portalTemplateKey ?? deploymentTemplateKey;
-    if (!templateKey) return null;
-    const { rows } = await q.query("SELECT trip_id FROM portal_deployments WHERE template_key = $1", [templateKey]);
-    return rows[0]?.trip_id ?? null;
-  }
-
-  /** Throws unless `actor` is a Sales user and `tripId` matches the deployment-configured trip. Unknown, malformed and
-   * non-deployment trips all give the same 403, so the answer does not reveal which trips exist. */
+  /**
+   * Throws unless `actor` is a Sales user and `tripId` is in a school_details row that lists actor.id in
+   * sales_assigned. When portalTemplateKey is set, the row must also be the portal's deployed trip
+   * (is_deployed = true AND template_key = portalTemplateKey). Unknown, malformed and unassigned trips
+   * all return the same 403.
+   */
   async function authorizeTrip(q, actor, tripId, portalTemplateKey = null) {
     if (actor?.role !== "sales" || typeof tripId !== "string" || !UUID.test(tripId)) throw forbiddenError();
-    const deployedTripId = await resolveDeploymentTrip(q, portalTemplateKey);
-    if (!deployedTripId || deployedTripId !== tripId) throw forbiddenError();
+    const templateKey = portalTemplateKey ?? deploymentTemplateKey;
+    const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $3" : "";
+    const params = templateKey ? [tripId, actor.id, templateKey] : [tripId, actor.id];
+    const { rows } = await q.query(
+      `SELECT 1
+         FROM trips t
+         JOIN schools s ON s.id = t.school_id
+         JOIN school_details sd
+           ON sd.school_key = s.slug
+          AND sd.branch_key = COALESCE(s.branch_slug, 'main')
+          AND sd.trip_key = t.slug
+        WHERE t.id = $1
+          AND $2 = ANY(sd.sales_assigned)
+          ${deploymentClause}`,
+      params,
+    );
+    if (rows.length === 0) throw forbiddenError();
   }
 
   async function listTrips(actor, portalTemplateKey = null) {
     if (actor?.role !== "sales") throw forbiddenError();
-    const tripId = await resolveDeploymentTrip(db, portalTemplateKey);
-    if (!tripId) return [];
+    const templateKey = portalTemplateKey ?? deploymentTemplateKey;
+    const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $2" : "";
+    const params = templateKey ? [actor.id, templateKey] : [actor.id];
     const { rows } = await db.query(
       `SELECT t.id, t.title, t.destination, t.academic_year, t.tour_type, t.status, s.name AS school_name, s.branch AS school_branch,
               (SELECT count(*)::int FROM trip_itinerary_items i WHERE i.trip_id = t.id) AS itinerary_count
-         FROM trips t JOIN schools s ON s.id = t.school_id
-        WHERE t.id = $1`,
-      [tripId],
+         FROM school_details sd
+         JOIN schools s ON s.slug = sd.school_key AND COALESCE(s.branch_slug, 'main') = sd.branch_key
+         JOIN trips t ON t.school_id = s.id AND t.slug = sd.trip_key
+        WHERE $1 = ANY(sd.sales_assigned)
+          ${deploymentClause}`,
+      params,
     );
     return rows.map((r) => ({
       id: r.id, title: r.title, destination: r.destination, academicYear: r.academic_year, tourType: r.tour_type, status: r.status,
