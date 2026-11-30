@@ -13,7 +13,7 @@ export function createTestPool() {
   if (!isLocal && !isRailwayTestDb) {
     throw new Error("Refusing to run tests: TEST_DATABASE_URL must be local, or set ALLOW_RAILWAY_TEST_DATABASE=true for a Railway test database");
   }
-  return new pg.Pool({ connectionString: raw, max: 10 });
+  return new pg.Pool({ connectionString: raw, max: 10, keepAlive: true, idleTimeoutMillis: 60000 });
 }
 
 export async function resetTables(pool) {
@@ -22,7 +22,8 @@ export async function resetTables(pool) {
     try {
       return await pool.query(sql);
     } catch (err) {
-      if (err.code === "40P01" && attempt < 4) continue; // deadlock: retry
+      // Retry on deadlock or TCP timeout (Railway proxy drops idle connections)
+      if (attempt < 4 && (err.code === "40P01" || err.code === "ETIMEDOUT" || err.code === "ECONNRESET")) continue;
       throw err;
     }
   }
