@@ -119,7 +119,7 @@ describe("staff roles", () => {
       const res = await sales.as[method](path, ...(body === undefined ? [] : [body]));
       assert.equal(res.status, 404, `${method} ${path} -> ${res.status}`);
     }
-    const unchanged = await pool.query("SELECT name FROM schools WHERE id = $1", [school.id]);
+    const unchanged = await pool.query("SELECT school_name AS name FROM school_details WHERE school_id = $1 LIMIT 1", [school.id]);
     assert.equal(unchanged.rows[0].name, "Greenfield Public School");
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE email_normalized = 'x@example.com' AND role != 'parent'")).rows[0].n, 0, "no staff account was created");
   });
@@ -129,7 +129,6 @@ describe("staff roles", () => {
     const two = await h.staffUser({ email: "sales2@example.com", role: "sales", name: "Sia Sales" });
     const ownTrip = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "One Trip", tourType: "domestic", paymentMode: "none" })).body.trip;
     // Bind ownTrip as the deployment-configured trip; explicitly assign both Sales users (many-to-many model).
-    await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [ownTrip.id]);
     const { rows: saleRows } = await pool.query("SELECT id FROM login_details WHERE role = 'sales' AND disabled_at IS NULL");
     await syncSchoolDetails(pool, ownTrip.id, { isDeployed: true, salesIds: saleRows.map((r) => r.id) });
     assert.equal((await one.as.get(`/api/admin/trips/${ownTrip.id}/itinerary`)).status, 200);
@@ -139,7 +138,7 @@ describe("staff roles", () => {
     assert.equal((await one.as.get("/api/admin/schools")).status, 404);
     assert.equal((await two.as.post(`/api/admin/trips/${ownTrip.id}/status`, { status: "active" })).status, 404);
     assert.equal((await two.as.patch(`/api/admin/trips/${ownTrip.id}`, { title: "Hijacked" })).status, 404);
-    const after = await pool.query("SELECT title, status FROM trips WHERE id = $1", [ownTrip.id]);
+    const after = await pool.query("SELECT trip_title AS title, status FROM school_details WHERE id = $1", [ownTrip.id]);
     assert.equal(after.rows[0].title, "One Trip");
     assert.notEqual(after.rows[0].status, "active");
     // A trip not configured for this deployment is still inaccessible (403)
@@ -167,7 +166,7 @@ describe("one parent cannot reach another parent's registration", () => {
       const res = await call(method, path, body, b.cookie);
       assert.ok([400, 403, 404].includes(res.status), `${method} ${path} -> ${res.status} ${JSON.stringify(res.body)}`);
     }
-    const left = await pool.query("SELECT count(*)::int AS n FROM onboarding_forms WHERE data::text LIKE '%Hijacked%'");
+    const left = await pool.query("SELECT count(*)::int AS n FROM onboarding_details WHERE data::text LIKE '%Hijacked%'");
     assert.equal(left.rows[0].n, 0, "nothing was written by the second parent");
     // The query string never picks the form for a write: it lands on the caller's own, never on A's.
     const mine = await h.api.put(`/api/onboarding?enrolment=${aId}`, { tourType: "domestic", data: { fullName: "Mine" }, currentSection: null, version: null }, { cookie: b.cookie });

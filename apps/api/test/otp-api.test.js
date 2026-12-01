@@ -181,7 +181,7 @@ describe("POST /verify", () => {
       assert.equal(res.status, 400);
       assert.equal(res.body.error.code, "VALIDATION_ERROR");
     }
-    const [row] = (await pool.query("SELECT attempts FROM email_otps")).rows;
+    const [row] = (await pool.query("SELECT (pending_otp->'registration'->>'attempts')::int AS attempts FROM login_details WHERE pending_otp->'registration' IS NOT NULL")).rows;
     assert.equal(row.attempts, 0, "invalid format must not consume attempts");
   });
 });

@@ -160,7 +160,7 @@ describe("the public page address", () => {
   it("no token, token hint or link row is created for a trip or its page", async () => {
     await publish();
     await resolve();
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trip_links")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE access_links IS NOT NULL AND access_links != '{}'")).rows[0].n, 0);
     assert.ok(!/[A-Za-z0-9_-]{43}/.test(trip.publicPath));
     for (const key of ["token", "tokenHint", "links", "activeLinkCount"]) assert.ok(!(key in trip), key);
   });
@@ -222,11 +222,11 @@ describe("GET /api/join/:school/:branch/:trip", () => {
 
   it("respects the trip's opening and closing times", async () => {
     await publish();
-    await pool.query("UPDATE trips SET opens_at = now() + interval '1 day' WHERE id = $1", [trip.id]);
+    await pool.query("UPDATE school_details SET opens_at = now() + interval '1 day' WHERE id = $1", [trip.id]);
     assert.equal((await resolve()).body.registrationOpen, false, "not yet open");
-    await pool.query("UPDATE trips SET opens_at = now() - interval '2 days', closes_at = now() - interval '1 day' WHERE id = $1", [trip.id]);
+    await pool.query("UPDATE school_details SET opens_at = now() - interval '2 days', closes_at = now() - interval '1 day' WHERE id = $1", [trip.id]);
     assert.equal((await resolve()).body.registrationOpen, false, "already past closing");
-    await pool.query("UPDATE trips SET closes_at = now() + interval '1 day' WHERE id = $1", [trip.id]);
+    await pool.query("UPDATE school_details SET closes_at = now() + interval '1 day' WHERE id = $1", [trip.id]);
     assert.equal((await resolve()).body.registrationOpen, true);
   });
 
@@ -306,7 +306,7 @@ describe("staff switch for public registration", () => {
     const reg = await h.api.post("/api/registrations", { ...registrationFields("p@example.com"), verificationToken });
     const parent = await h.api.post(`/api/admin/trips/${trip.id}/public-registration`, { enabled: true }, { cookie: h.cookieOf(reg) });
     assert.equal(parent.status, 401);
-    assert.equal((await pool.query("SELECT public_registration FROM trips WHERE id = $1", [trip.id])).rows[0].public_registration, false);
+    assert.equal((await pool.query("SELECT public_registration FROM school_details WHERE id = $1", [trip.id])).rows[0].public_registration, false);
   });
 
   it("an archived trip can't be changed; bad bodies and unknown trips are refused", async () => {

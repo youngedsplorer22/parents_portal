@@ -83,7 +83,7 @@ describe("hostile text in answers can't make the PDF do anything", () => {
     // A name with quotes and a fake filename is refused by the name rules at submission: no document exists for it.
     assert.equal((await submitWith({ fullName: 'Asha"; filename="evil.exe' })).status, 422);
     assert.equal((await pdfOf()).status, 409);
-    await pool.query("DELETE FROM onboarding_forms");
+    await pool.query("DELETE FROM onboarding_details");
     assert.equal((await submitWith({ remark: "x\nSet-Cookie: pwned=1" })).status, 200);
     const res = await pdfOf();
     assert.match(res.headers.get("content-disposition"), /^attachment; filename="young-edsplorer-registration-YE-[0-9A-F]{8}\.pdf"$/);
@@ -93,7 +93,7 @@ describe("hostile text in answers can't make the PDF do anything", () => {
   it("the PDF has no internal data: no session, token, password, OTP, internal id or hash", async () => {
     const sub = await submitWith({});
     const pdf = await readPdf((await pdfOf()).raw);
-    const ids = (await pool.query("SELECT id::text AS a, registration_id::text AS b, enrolment_id::text AS c FROM onboarding_forms")).rows[0];
+    const ids = (await pool.query("SELECT id::text AS a, login_id::text AS b, id::text AS c FROM onboarding_details")).rows[0];
     for (const secret of [ids.a, ids.b, ids.c, "pp_session", parent.cookie.split("=")[1], "scrypt$", "token_hash", "password"]) {
       assert.ok(!pdf.text.toLowerCase().includes(String(secret).toLowerCase()), `leaked: ${secret}`);
     }
@@ -138,7 +138,7 @@ describe("phone number attacks (registration and the form)", () => {
       const res = await h.api.post("/api/registrations", { ...registrationFields("x@example.com"), phone, verificationToken });
       assert.equal(res.status, 400, JSON.stringify(phone));
     }
-    assert.equal((await pool.query("SELECT count(*)::int n FROM parent_registrations WHERE email_normalized = 'x@example.com'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE email_normalized = 'x@example.com' AND role = 'parent'")).rows[0].n, 0);
   });
 
   it("none of these gets through the form to submission, and whatever is stored is exactly 10 ASCII digits", async () => {
@@ -148,17 +148,17 @@ describe("phone number attacks (registration and the form)", () => {
       if (saved.status === 200) {
         const sub = await h.api.post("/api/onboarding/submit", { version: saved.body.form.version, enrolmentId: parent.enrolmentId, ...ACK }, { cookie: parent.cookie });
         assert.equal(sub.status, 422, JSON.stringify(phone));
-        await pool.query("DELETE FROM onboarding_forms");
+        await pool.query("DELETE FROM onboarding_details");
       } else assert.equal(saved.status, 400, JSON.stringify(phone));
     }
     const sub = await submitWith({ phone: "9876543210" });
     assert.equal(sub.status, 200);
-    assert.match((await pool.query("SELECT data->>'phone' AS p FROM onboarding_forms")).rows[0].p, /^[0-9]{10}$/);
+    assert.match((await pool.query("SELECT data->>'phone' AS p FROM onboarding_details")).rows[0].p, /^[0-9]{10}$/);
   });
 
   it("surrounding spaces are tidied at registration and in the form, never inside the number", async () => {
     const verificationToken = await h.verifiedToken("tidy@example.com", "registration");
     assert.equal((await h.api.post("/api/registrations", { ...registrationFields("tidy@example.com"), phone: "  9876543210  ", verificationToken })).status, 201);
-    assert.equal((await pool.query("SELECT phone FROM parent_registrations WHERE email_normalized = 'tidy@example.com'")).rows[0].phone, "9876543210");
+    assert.equal((await pool.query("SELECT phone FROM login_details WHERE email_normalized = 'tidy@example.com'")).rows[0].phone, "9876543210");
   });
 });

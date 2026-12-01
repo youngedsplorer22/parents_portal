@@ -254,20 +254,18 @@ describe("no public way to create staff, and write protections", () => {
     const localH = await open({ staff: { deploymentTemplateKey: "domestic_none" } });
     await localH.makeStaff({ email: ADMIN, role: "sales" });
     const { as } = await localH.staffSignIn(ADMIN);
-    const school = (await pool.query("INSERT INTO schools (name, name_normalized, slug, branch_slug) VALUES ('S', 's', 's', 'main') RETURNING id")).rows[0].id;
-    const trip = (await pool.query("INSERT INTO trips (school_id, title, tour_type, payment_mode, slug) VALUES ($1, 'T', 'domestic', 'none', 't') RETURNING id", [school])).rows[0].id;
-    await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [trip]);
-    // The trip was inserted directly (bypassing dual-write), so create school_details manually.
+    // Insert directly into school_details (the five-table schema's single source of truth for trips).
     const { rows: [adminRow] } = await pool.query("SELECT id FROM login_details WHERE email_normalized = $1 AND role != 'parent'", [ADMIN]);
-    await pool.query(
+    const trip = (await pool.query(
       `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, is_deployed, sales_assigned)
-       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', true, ARRAY[$1]::uuid[])`,
+       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', true, ARRAY[$1]::uuid[])
+       RETURNING id`,
       [adminRow.id],
-    );
+    )).rows[0].id;
     const bad = await as.post(`/api/admin/trips/${trip}/itinerary`, { dayNumber: 1, title: "Cross site" }, { headers: { origin: "https://evil.example" } });
     assert.equal(bad.status, 403);
     assert.equal(bad.body.error.code, "CROSS_SITE_REQUEST");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trip_itinerary_items")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT jsonb_array_length(COALESCE(itinerary, '[]'::jsonb))::int AS n FROM school_details WHERE id = $1", [trip])).rows[0].n, 0);
     const sameSite = await as.post(`/api/admin/trips/${trip}/itinerary`, { dayNumber: 1, title: "Same site" }, { headers: { origin: localH.base } });
     assert.equal(sameSite.status, 201);
     const login403 = await localH.api.post("/api/admin/auth/login", { email: ADMIN, password: STAFF_PASSWORD }, { headers: { origin: "https://evil.example" } });

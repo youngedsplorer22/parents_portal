@@ -6,7 +6,7 @@ import { DriveError } from "./drive-client.js";
  * Keeps a copy of every submitted registration's PDF in a private Google Drive, and remembers where it is.
  *
  * The registration is already saved before anything here runs, so nothing in this file can lose or change it. What it
- * adds is a separate record per submitted form (registration_pdfs): pending -> stored, or failed with a short error
+ * adds is PDF state tracked in onboarding_details.pdf JSONB: pending -> stored, or failed with a short error
  * code and a time for the next automatic try. PostgreSQL holds only the Drive file id, the account, size and checksum,
  * never the PDF.
  *
@@ -58,11 +58,22 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
   const configured = Boolean(drive);
   const destination = drive?.account ?? null;
 
-  // --- records ---------------------------------------------------------------------------------------------------
+  // --- records (onboarding_details.pdf JSONB) --------------------------------------------------------------------
   async function ensureRecord(formId) {
-    await db.query("INSERT INTO registration_pdfs (form_id) VALUES ($1) ON CONFLICT (form_id) DO NOTHING", [formId]);
+    // Initialize pdf field to pending state if not yet set.
+    await db.query(
+      `UPDATE onboarding_details
+          SET pdf = '{"status":"pending","attempts":0}'::jsonb, updated_at = clock_timestamp()
+        WHERE id = $1 AND pdf IS NULL`,
+      [formId],
+    );
   }
-  const getRow = async (formId) => (await db.query("SELECT * FROM registration_pdfs WHERE form_id = $1", [formId])).rows[0] ?? null;
+
+  const getRow = async (formId) => {
+    const { rows } = await db.query("SELECT pdf FROM onboarding_details WHERE id = $1", [formId]);
+    if (!rows[0]) return null;
+    return rows[0].pdf ?? null;
+  };
 
   /** -> { status: "stored" | "pending" | "failed" | "not_configured" }. Nothing else: no ids, accounts or error text. */
   async function statusOf(formId) {
@@ -72,8 +83,8 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
       await ensureRecord(formId);
       row = await getRow(formId);
     }
-    if (row.status === "stored") return { status: row.destination === destination ? "stored" : "pending" }; // another account's copy
-    return { status: row.status };
+    if (row?.status === "stored") return { status: row.destination === destination ? "stored" : "pending" }; // another account's copy
+    return { status: row?.status ?? "pending" };
   }
 
   // --- one attempt -----------------------------------------------------------------------------------------------
@@ -84,18 +95,22 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
     accountVerified = true;
   }
 
-  async function folderId({ key, name, parentId }) {
-    const cached = await db.query("SELECT drive_folder_id FROM drive_folders WHERE destination = $1 AND folder_key = $2", [destination, key]);
-    if (cached.rows[0]) return cached.rows[0].drive_folder_id;
+  // In-memory folder cache: "${destination}/${folder_key}" → drive_folder_id
+  const folderCache = new Map();
+
+  async function cachedFolderId({ key, name, parentId }) {
+    const cacheKey = `${destination}/${key}`;
+    if (folderCache.has(cacheKey)) return folderCache.get(cacheKey);
     const id = await drive.findOrCreateFolder(name, parentId, key);
-    await db.query("INSERT INTO drive_folders (destination, folder_key, drive_folder_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [destination, key, id]);
-    return (await db.query("SELECT drive_folder_id FROM drive_folders WHERE destination = $1 AND folder_key = $2", [destination, key])).rows[0].drive_folder_id;
+    folderCache.set(cacheKey, id);
+    return id;
   }
+
   async function ensureFolders(folders) {
-    const root = await folderId({ key: "root", name: folderName(rootName, "Young Edsplorer"), parentId: null });
-    const registrations = await folderId({ key: "registrations", name: "Parent Registrations", parentId: root });
-    const school = await folderId({ key: folders.school.key, name: folderName(folders.school.name, "Unassigned school"), parentId: registrations });
-    return folderId({ key: folders.trip.key, name: folderName(folders.trip.name, "Unassigned trip"), parentId: school });
+    const root = await cachedFolderId({ key: "root", name: folderName(rootName, "Young Edsplorer"), parentId: null });
+    const registrations = await cachedFolderId({ key: "registrations", name: "Parent Registrations", parentId: root });
+    const school = await cachedFolderId({ key: folders.school.key, name: folderName(folders.school.name, "Unassigned school"), parentId: registrations });
+    return cachedFolderId({ key: folders.trip.key, name: folderName(folders.trip.name, "Unassigned trip"), parentId: school });
   }
 
   function codeOf(err, stage) {
@@ -105,12 +120,20 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
 
   async function claim(formId) {
     const { rows } = await db.query(
-      `UPDATE registration_pdfs
-          SET claimed_at = clock_timestamp(), attempts = attempts + 1, last_attempt_at = clock_timestamp(), updated_at = clock_timestamp()
-        WHERE form_id = $1
-          AND (status <> 'stored' OR destination IS DISTINCT FROM $2)
-          AND (claimed_at IS NULL OR claimed_at < clock_timestamp() - interval '${LEASE}')
-        RETURNING attempts`,
+      `UPDATE onboarding_details
+          SET pdf = COALESCE(pdf, '{"attempts":0}'::jsonb)
+                 || jsonb_build_object(
+                      'status',          COALESCE(pdf->>'status', 'pending'),
+                      'destination',     pdf->>'destination',
+                      'claimed_at',      clock_timestamp()::text,
+                      'attempts',        COALESCE((pdf->>'attempts')::int, 0) + 1,
+                      'last_attempt_at', clock_timestamp()::text
+                    ),
+              updated_at = clock_timestamp()
+        WHERE id = $1
+          AND (pdf->>'status' IS DISTINCT FROM 'stored' OR pdf->>'destination' IS DISTINCT FROM $2)
+          AND (pdf->>'claimed_at' IS NULL OR (pdf->>'claimed_at')::timestamptz < clock_timestamp() - interval '${LEASE}')
+        RETURNING (pdf->>'attempts')::int AS attempts`,
       [formId, destination],
     );
     return rows[0] ?? null;
@@ -119,10 +142,19 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
   async function recordFailure(formId, code, attempts) {
     const delay = SLOW_TO_FIX.has(code) ? MAX_BACKOFF_SECONDS : Math.min(MAX_BACKOFF_SECONDS, BASE_BACKOFF_SECONDS * 2 ** Math.max(0, attempts - 1));
     await db.query(
-      `UPDATE registration_pdfs
-          SET status = 'failed', last_error_code = $2, claimed_at = NULL, drive_file_id = NULL, sha256 = NULL, stored_at = NULL,
-              next_retry_at = clock_timestamp() + make_interval(secs => $3), updated_at = clock_timestamp()
-        WHERE form_id = $1`,
+      `UPDATE onboarding_details
+          SET pdf = COALESCE(pdf, '{}'::jsonb)
+                 || jsonb_build_object(
+                      'status',         'failed',
+                      'last_error_code', $2,
+                      'claimed_at',      null,
+                      'drive_file_id',   null,
+                      'sha256',          null,
+                      'stored_at',       null,
+                      'next_retry_at',   (clock_timestamp() + make_interval(secs => $3))::text
+                    ),
+              updated_at = clock_timestamp()
+        WHERE id = $1`,
       [formId, code, delay],
     );
   }
@@ -156,15 +188,30 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
       }
       if (afterUploadHook) await afterUploadHook();
       await db.query(
-        `UPDATE registration_pdfs
-            SET status = 'stored', destination = $2, drive_file_id = $3, file_name = $4, size_bytes = $5, sha256 = $6,
-                stored_at = clock_timestamp(), claimed_at = NULL, last_error_code = NULL, next_retry_at = NULL, updated_at = clock_timestamp()
-          WHERE form_id = $1`,
+        `UPDATE onboarding_details
+            SET pdf = COALESCE(pdf, '{}'::jsonb)
+                   || jsonb_build_object(
+                        'status',          'stored',
+                        'destination',     $2,
+                        'drive_file_id',   $3,
+                        'file_name',       $4,
+                        'size_bytes',      $5,
+                        'sha256',          $6,
+                        'stored_at',       clock_timestamp()::text,
+                        'claimed_at',      null,
+                        'last_error_code', null,
+                        'next_retry_at',   null
+                      ),
+                updated_at = clock_timestamp()
+          WHERE id = $1`,
         [formId, destination, fileId, name, stored.length, sha256(stored)],
       );
     } catch (err) {
       const code = codeOf(err, stage);
-      if (code === "NOT_FOUND") await db.query("DELETE FROM drive_folders WHERE destination = $1", [destination]); // a folder was deleted in Drive
+      if (code === "NOT_FOUND") {
+        // A folder was deleted in Drive: clear the in-memory folder cache so it is re-created.
+        folderCache.clear();
+      }
       logger.error(`[pdf-storage] ${referenceOfForm(formId)}: could not store the PDF (${code}), attempt ${claimed.attempts}.`);
       await recordFailure(formId, code, claimed.attempts);
     }
@@ -199,24 +246,28 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
     while (queue.length > 0 || running.size > 0) await Promise.allSettled([...running]);
   }
 
-  /** Queues up to `limit` forms that still need storing and are due: no record yet, or failed/pending and past their retry time. */
+  /** Queues up to `limit` forms that still need storing and are due: no pdf yet, or failed/pending and past their retry time. */
   async function sweep({ limit = 5 } = {}) {
     if (!configured) return 0;
+    // First: forms already tracked but not yet stored and due for retry.
     const { rows: due } = await db.query(
-      `SELECT form_id FROM registration_pdfs
-        WHERE (status <> 'stored' OR destination IS DISTINCT FROM $1)
-          AND (claimed_at IS NULL OR claimed_at < clock_timestamp() - interval '${LEASE}')
-          AND (next_retry_at IS NULL OR next_retry_at <= clock_timestamp())
-          AND attempts < $2
-        ORDER BY next_retry_at NULLS FIRST, created_at
+      `SELECT id AS form_id FROM onboarding_details
+        WHERE pdf IS NOT NULL
+          AND (pdf->>'status' <> 'stored' OR pdf->>'destination' IS DISTINCT FROM $1)
+          AND (pdf->>'claimed_at' IS NULL OR (pdf->>'claimed_at')::timestamptz < clock_timestamp() - interval '${LEASE}')
+          AND (pdf->>'next_retry_at' IS NULL OR (pdf->>'next_retry_at')::timestamptz <= clock_timestamp())
+          AND COALESCE((pdf->>'attempts')::int, 0) < $2
+        ORDER BY (pdf->>'next_retry_at') NULLS FIRST, created_at
         LIMIT $3`,
       [destination, MAX_AUTOMATIC_ATTEMPTS, limit],
     );
     const ids = due.map((r) => r.form_id);
+    // Second: submitted forms with no pdf record yet.
     if (ids.length < limit) {
       const { rows } = await db.query(
-        `SELECT f.id FROM onboarding_forms f LEFT JOIN registration_pdfs p ON p.form_id = f.id
-          WHERE f.status = 'submitted' AND p.form_id IS NULL ORDER BY f.submitted_at LIMIT $1`,
+        `SELECT id FROM onboarding_details
+          WHERE status = 'submitted' AND pdf IS NULL
+          ORDER BY submitted_at LIMIT $1`,
         [limit - ids.length],
       );
       for (const r of rows) {
@@ -234,7 +285,7 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
     const current = await statusOf(formId);
     if (current.status === "stored") return current;
     const row = await getRow(formId);
-    if (row.last_attempt_at) {
+    if (row?.last_attempt_at) {
       const { rows } = await db.query("SELECT GREATEST(0, $2 - extract(epoch FROM clock_timestamp() - $1::timestamptz)) AS wait", [row.last_attempt_at, MANUAL_COOLDOWN_SECONDS]);
       const wait = Math.ceil(Number(rows[0].wait));
       if (wait > 0) throw new AppError(429, "RATE_LIMITED", "Please wait a few seconds before trying again.", { retryAfterSeconds: wait });
@@ -258,8 +309,10 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
       if (code === "NOT_FOUND") {
         // Deleted or binned in Drive: record that, so it is stored again.
         await db.query(
-          `UPDATE registration_pdfs SET status = 'failed', last_error_code = 'NOT_FOUND', drive_file_id = NULL, sha256 = NULL, stored_at = NULL,
-                  next_retry_at = clock_timestamp(), updated_at = clock_timestamp() WHERE form_id = $1 AND status = 'stored'`,
+          `UPDATE onboarding_details
+              SET pdf = pdf || '{"status":"failed","last_error_code":"NOT_FOUND","drive_file_id":null,"sha256":null,"stored_at":null,"next_retry_at":"now"}'::jsonb,
+                  updated_at = clock_timestamp()
+            WHERE id = $1 AND pdf->>'status' = 'stored'`,
           [formId],
         );
       }

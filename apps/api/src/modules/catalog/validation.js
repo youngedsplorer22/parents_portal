@@ -45,8 +45,8 @@ const branch = z
   .optional();
 export const schoolCreateSchema = z.strictObject({ name: text("School name", 150), branch });
 export const schoolUpdateSchema = z
-  .strictObject({ name: text("School name", 150).optional(), branch, status: z.enum(["active", "archived"], { error: "Invalid status." }).optional() })
-  .refine((v) => v.name !== undefined || v.branch !== undefined || v.status !== undefined, "Nothing to change.");
+  .strictObject({ name: text("School name", 150).optional(), branch })
+  .refine((v) => v.name !== undefined || v.branch !== undefined, "Nothing to change.");
 
 export const tripCreateSchema = z
   .strictObject({

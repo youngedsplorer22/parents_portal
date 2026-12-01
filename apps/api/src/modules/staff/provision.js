@@ -123,7 +123,7 @@ export async function removeAdminAccounts(db, { apply = false, actor }) {
     // staff_users was dropped in the three-table migration; no admin accounts remain.
     let admins = [];
     try {
-      const { rows } = await client.query("SELECT id, email_normalized AS email FROM staff_users WHERE role = 'admin' ORDER BY created_at, id FOR UPDATE");
+      const { rows } = await client.query("SELECT id, email_normalized AS email FROM login_details WHERE role = 'admin' ORDER BY created_at, id FOR UPDATE");
       admins = rows;
     } catch (err) {
       if (err?.code !== "42P01") throw err; // 42P01 = table does not exist; treat as empty
@@ -136,15 +136,23 @@ export async function removeAdminAccounts(db, { apply = false, actor }) {
       admins: emails,
       sessions: 0, // staff_sessions removed
       loginAttempts: 0, // staff_login_attempts removed
-      setupCodes: none ? 0 : await count("SELECT count(*)::int n FROM email_otps WHERE email_normalized = ANY($1) AND purpose = 'staff_password'", [emails]),
+      // pending_otp is now in login_details.pending_otp JSONB (email_otps and email_verification_tokens dropped)
+      setupCodes: none ? 0 : await count(
+        `SELECT count(*)::int n FROM login_details WHERE email_normalized = ANY($1) AND pending_otp->>'staff_password' IS NOT NULL`,
+        [emails],
+      ),
       auditRows: 0, // audit_log removed
-      schoolsNamingThem: none ? 0 : await count("SELECT count(*)::int n FROM schools WHERE created_by = ANY($1)", [ids]),
-      tripsNamingThem: none ? 0 : await count("SELECT count(*)::int n FROM trips WHERE created_by = ANY($1)", [ids]),
+      schoolsNamingThem: 0, // schools table dropped
+      tripsNamingThem: none ? 0 : await count("SELECT count(*)::int n FROM school_details WHERE created_by = ANY($1)", [ids]),
       applied: false,
     };
     if (!apply || none) return report;
-    await client.query("DELETE FROM email_otps WHERE email_normalized = ANY($1) AND purpose = 'staff_password'", [emails]);
-    await client.query("DELETE FROM email_verification_tokens WHERE email_normalized = ANY($1) AND purpose = 'staff_password'", [emails]);
+    // Clear pending staff_password OTPs from login_details.pending_otp JSONB.
+    await client.query(
+      `UPDATE login_details SET pending_otp = pending_otp - 'staff_password' - 'staff_password_sends', updated_at = clock_timestamp()
+         WHERE email_normalized = ANY($1) AND pending_otp IS NOT NULL`,
+      [emails],
+    );
     console.log(`[staff] removed_admin_accounts count=${ids.length} actor=${actor.email}`);
     return { ...report, applied: true };
   });

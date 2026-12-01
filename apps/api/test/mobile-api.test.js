@@ -227,7 +227,7 @@ describe("sharing from the app", () => {
       { ...FIX, capturedAt: ago(1), enrolmentId: leadB.enrolmentId }, { ...FIX, capturedAt: ago(1), tripId: tripB.id },
     ];
     for (const body of bad) assert.equal((await mpost(t.accessToken, `/trips/${lead.enrolmentId}/location`, body)).status, 400, JSON.stringify(body));
-    assert.equal((await pool.query("SELECT latitude FROM trip_live_locations")).rows[0].latitude, null);
+    assert.equal((await pool.query("SELECT live_location->>'latitude' AS latitude FROM school_details WHERE id = $1", [tripA.id])).rows[0]?.latitude, null);
   });
 
   it("offline recovery: a reading taken a few minutes ago is accepted; one older than the last is refused", async () => {

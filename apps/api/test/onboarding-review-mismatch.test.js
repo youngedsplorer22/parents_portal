@@ -32,7 +32,7 @@ describe("domestic student, five steps", () => {
     }
     const sub = await h.api.post("/api/onboarding/submit", { version, ...ACK }, { cookie: user.cookie });
     assert.equal(sub.status, 200, JSON.stringify(sub.body));
-    const row = (await pool.query("SELECT data FROM onboarding_forms")).rows[0];
+    const row = (await pool.query("SELECT data FROM onboarding_details")).rows[0];
     assert.equal(row.data.gender, "Female");
     assert.equal(row.data.classSection, "4-B");
     assert.equal(row.data.nomineeName, "abc");

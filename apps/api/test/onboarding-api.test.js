@@ -10,8 +10,8 @@ let broken;
 
 before(async () => {
   h = await startApp({ db: pool });
-  // Same app, but every write to onboarding_forms fails: simulates a database outage mid-request.
-  broken = await startApp({ db: failingDb(pool, /UPDATE onboarding_forms|INSERT INTO onboarding_forms/) });
+  // Same app, but every write to onboarding_details fails: simulates a database outage mid-request.
+  broken = await startApp({ db: failingDb(pool, /UPDATE onboarding_details|INSERT INTO onboarding_details/) });
 });
 beforeEach(async () => {
   await resetTables(pool);
@@ -23,7 +23,7 @@ after(async () => {
   await pool.end();
 });
 
-const forms = async () => (await pool.query("SELECT * FROM onboarding_forms ORDER BY created_at")).rows;
+const forms = async () => (await pool.query("SELECT * FROM onboarding_details ORDER BY created_at")).rows;
 const save = (user, body) => h.api.put("/api/onboarding", body, { cookie: user.cookie });
 const load = (user) => h.api.get("/api/onboarding", { cookie: user.cookie });
 const submit = (user, version) => h.api.post("/api/onboarding/submit", { version, ...ACK }, { cookie: user.cookie });
@@ -245,15 +245,15 @@ describe("drafts belong to their owner", () => {
     await h.api.del("/api/onboarding", { cookie: b.cookie });
     const [row] = await forms();
     assert.equal(row.status, "draft");
-    assert.equal(row.registration_id, a.registrationId);
+    assert.equal(row.login_id, a.registrationId);
   });
 
   it("the database keeps one form per registration", async () => {
     const a = await h.signUp("a@example.com");
     await save(a, draft("domestic"));
     await assert.rejects(
-      pool.query("INSERT INTO onboarding_forms (registration_id, tour_type, participant_role) VALUES ($1, 'domestic', 'student')", [a.registrationId]),
-      (err) => err.constraint === "onboarding_forms_registration_key",
+      pool.query("INSERT INTO onboarding_details (login_id, participant_role, registered_at, tour_type, payment_mode) VALUES ($1, 'student', now(), 'domestic', 'none')", [a.registrationId]),
+      (err) => err.constraint === "onboarding_details_legacy_key",
     );
   });
 });
@@ -299,7 +299,7 @@ describe("final submission", () => {
         assert.equal(res.body.form.status, "submitted");
         assert.ok(res.body.form.submittedAt);
         assert.equal(res.body.form.progress.percent, 100);
-        const row = (await forms()).find((r) => r.registration_id === user.registrationId);
+        const row = (await forms()).find((r) => r.login_id === user.registrationId);
         assert.equal(row.status, "submitted");
         assert.ok(row.submitted_at);
         assert.equal(row.progress_percent, 100);
@@ -342,7 +342,7 @@ describe("final submission", () => {
   it("a database failure during submit leaves the draft untouched and editable", async () => {
     const user = await broken.signUp("a@example.com");
     await pool.query(
-      "INSERT INTO onboarding_forms (registration_id, tour_type, participant_role, data, progress_percent) VALUES ($1, 'domestic', 'student', $2::jsonb, 100)",
+      "INSERT INTO onboarding_details (login_id, participant_role, registered_at, tour_type, payment_mode, data, progress_percent) VALUES ($1, 'student', now(), 'domestic', 'none', $2::jsonb, 100)",
       [user.registrationId, JSON.stringify(validAnswers("domestic", "student"))],
     );
     const res = await broken.api.post("/api/onboarding/submit", { version: 1, ...ACK }, { cookie: user.cookie });
@@ -389,8 +389,8 @@ describe("after submission (policy: the form is read-only)", () => {
 
   it("the database itself refuses to change a submitted form, even outside the app", async () => {
     await submitted();
-    await assert.rejects(pool.query("UPDATE onboarding_forms SET data = '{}'::jsonb"), /can no longer be changed/);
-    await assert.rejects(pool.query("UPDATE onboarding_forms SET status = 'draft', submitted_at = NULL"), /can no longer be changed/);
+    await assert.rejects(pool.query("UPDATE onboarding_details SET data = '{}'::jsonb"), /is submitted; form data is frozen/);
+    await assert.rejects(pool.query("UPDATE onboarding_details SET status = 'draft', submitted_at = NULL"), /is submitted; form data is frozen/);
     assert.equal((await forms())[0].status, "submitted");
   });
 });
@@ -416,14 +416,14 @@ describe("start over (discard a draft)", () => {
 describe("database constraints", () => {
   it("refuse impossible rows", async () => {
     const a = await h.signUp("a@example.com");
-    const insert = (cols, vals) => pool.query(`INSERT INTO onboarding_forms (registration_id, ${cols}) VALUES ($1, ${vals})`, [a.registrationId]);
-    await assert.rejects(insert("tour_type, participant_role", "'local', 'student'"), (e) => e.constraint === "onboarding_forms_tour_chk");
-    await assert.rejects(insert("tour_type, participant_role", "'domestic', 'parent'"), (e) => e.constraint === "onboarding_forms_role_chk");
-    await assert.rejects(insert("tour_type, participant_role, status", "'domestic', 'student', 'submitted'"), (e) => e.constraint === "onboarding_forms_submitted_chk");
-    await assert.rejects(insert("tour_type, participant_role, data", "'domestic', 'student', '[]'"), (e) => e.constraint === "onboarding_forms_data_chk");
-    await assert.rejects(insert("tour_type, participant_role, progress_percent", "'domestic', 'student', 101"), (e) => e.constraint === "onboarding_forms_progress_chk");
+    const insert = (cols, vals) => pool.query(`INSERT INTO onboarding_details (login_id, registered_at, payment_mode, ${cols}) VALUES ($1, now(), 'none', ${vals})`, [a.registrationId]);
+    await assert.rejects(insert("tour_type, participant_role", "'local', 'student'"), (e) => e.constraint === "onboarding_details_tour_chk");
+    await assert.rejects(insert("tour_type, participant_role", "'domestic', 'parent'"), (e) => e.constraint === "onboarding_details_role_chk");
+    await assert.rejects(insert("tour_type, participant_role, status", "'domestic', 'student', 'submitted'"), (e) => e.constraint === "onboarding_details_submitted_chk");
+    await assert.rejects(insert("tour_type, participant_role, data", "'domestic', 'student', '[]'"), (e) => e.constraint === "onboarding_details_data_chk");
+    await assert.rejects(insert("tour_type, participant_role, progress_percent", "'domestic', 'student', 101"), (e) => e.constraint === "onboarding_details_progress_chk");
     await assert.rejects(
-      pool.query("INSERT INTO onboarding_forms (registration_id, tour_type, participant_role) VALUES ('00000000-0000-0000-0000-000000000000', 'domestic', 'student')"),
+      pool.query("INSERT INTO onboarding_details (login_id, registered_at, tour_type, payment_mode, participant_role) VALUES ('00000000-0000-0000-0000-000000000000', now(), 'domestic', 'none', 'student')"),
       (e) => e.code === "23503",
     );
   });

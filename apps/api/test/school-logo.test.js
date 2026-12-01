@@ -52,7 +52,7 @@ describe("school logos", () => {
       assert.equal(res.body.error.code, "LOGO_INVALID");
     }
     assert.equal((await upload(admin.as, PNG, "image/svg+xml")).status, 400, "an SVG content type is never read as an image");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_logos")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE school_logo_data IS NOT NULL")).rows[0].n, 0);
   });
 
   it("a logo larger than 512 KB is refused", async () => {

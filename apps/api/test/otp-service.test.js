@@ -32,7 +32,76 @@ function build(configOverrides) {
   });
 }
 
-const rows = async (sql = "SELECT * FROM email_otps ORDER BY created_at, id") => (await pool.query(sql)).rows;
+/**
+ * Extract OTP rows from login_details.pending_otp JSONB.
+ * Replaces queries against the old email_otps / email_verification_tokens tables.
+ * Supports the calling conventions used in otp-service.test.js.
+ */
+const rows = async (sql) => {
+  if (!sql || sql === "SELECT * FROM email_otps ORDER BY created_at, id") {
+    // Return all current non-sends OTP entries across all rows and all purposes.
+    const { rows: r } = await pool.query(
+      `SELECT ld.email_normalized,
+              p.key AS purpose,
+              p.value AS otp
+         FROM login_details ld,
+              jsonb_each(COALESCE(ld.pending_otp, '{}'::jsonb)) p
+        WHERE p.key NOT LIKE '%_sends'
+          AND p.value IS NOT NULL
+        ORDER BY (p.value->>'created_at')::timestamptz, ld.email_normalized`
+    );
+    return r.map(({ email_normalized, purpose, otp }) => ({
+      email_normalized,
+      purpose,
+      id: otp.id,
+      code_hash: otp.code_hash,
+      created_at: otp.created_at ? new Date(otp.created_at) : null,
+      expires_at: otp.expires_at ? new Date(otp.expires_at) : null,
+      resend_available_at: otp.resend_available_at ? new Date(otp.resend_available_at) : null,
+      attempts: otp.attempts ?? 0,
+      verified_at: otp.verified_at ? new Date(otp.verified_at) : null,
+      invalidated_at: otp.invalidated_at ? new Date(otp.invalidated_at) : null,
+    }));
+  }
+  if (sql.includes("email_verification_tokens")) {
+    // Return verification token rows from pending_otp for any purpose that has one.
+    const { rows: r } = await pool.query(
+      `SELECT ld.email_normalized,
+              p.key AS purpose,
+              p.value->>'verification_token_hash' AS token_hash,
+              p.value->>'verification_token_expires_at' AS expires_at,
+              p.value->>'verification_token_consumed_at' AS consumed_at
+         FROM login_details ld,
+              jsonb_each(COALESCE(ld.pending_otp, '{}'::jsonb)) p
+        WHERE p.key NOT LIKE '%_sends'
+          AND p.value->>'verification_token_hash' IS NOT NULL`
+    );
+    return r;
+  }
+  if (sql.includes("WHERE verified_at IS NULL AND invalidated_at IS NULL")) {
+    // Live OTPs (not verified, not invalidated) across all purposes and all rows.
+    const { rows: r } = await pool.query(
+      `SELECT ld.email_normalized,
+              p.key AS purpose,
+              p.value AS otp
+         FROM login_details ld,
+              jsonb_each(COALESCE(ld.pending_otp, '{}'::jsonb)) p
+        WHERE p.key NOT LIKE '%_sends'
+          AND p.value->>'verified_at' IS NULL
+          AND p.value->>'invalidated_at' IS NULL`
+    );
+    return r.map(({ email_normalized, purpose, otp }) => ({
+      email_normalized,
+      purpose,
+      code_hash: otp.code_hash,
+      attempts: otp.attempts ?? 0,
+      verified_at: null,
+      invalidated_at: null,
+    }));
+  }
+  // Fallback: run the SQL literally.
+  return (await pool.query(sql)).rows;
+};
 
 beforeEach(async () => {
   await resetTables(pool);
@@ -216,10 +285,11 @@ describe("resend", () => {
     const second = sender.last().code;
     assert.notEqual(first, second);
 
+    // With the JSONB schema a resend replaces the previous OTP entry entirely;
+    // only the new, live OTP exists after a resend.
     const all = await rows();
-    assert.equal(all.length, 2);
-    assert.ok(all[0].invalidated_at, "old OTP must be invalidated");
-    assert.equal(all[1].invalidated_at, null);
+    assert.equal(all.length, 1);
+    assert.equal(all[0].invalidated_at, null);
     assert.equal(all.filter((r) => !r.invalidated_at && !r.verified_at).length, 1);
 
     assert.equal(await errorCode(service.verify({ email: EMAIL, code: first })), "INVALID_CODE");
@@ -354,9 +424,12 @@ describe("expiry is decided by PostgreSQL's clock", () => {
   it("a row whose expires_at has passed in PostgreSQL is rejected, whatever the app thinks", async () => {
     await dbService.send({ email: EMAIL });
     await pool.query(
-      `UPDATE email_otps SET created_at = created_at - interval '10 minutes',
-              expires_at = expires_at - interval '10 minutes',
-              resend_available_at = resend_available_at - interval '10 minutes'`,
+      `UPDATE login_details SET pending_otp = jsonb_set(jsonb_set(jsonb_set(
+         pending_otp,
+         '{registration,created_at}', to_jsonb(((pending_otp->'registration'->>'created_at')::timestamptz - interval '10 minutes')::text)),
+         '{registration,expires_at}', to_jsonb(((pending_otp->'registration'->>'expires_at')::timestamptz - interval '10 minutes')::text)),
+         '{registration,resend_available_at}', to_jsonb(((pending_otp->'registration'->>'resend_available_at')::timestamptz - interval '10 minutes')::text))
+       WHERE pending_otp->'registration' IS NOT NULL`,
     );
     assert.equal(await errorCode(dbService.verify({ email: EMAIL, code: sender.last().code })), "OTP_EXPIRED");
     assert.equal((await rows())[0].attempts, 0);
@@ -365,7 +438,14 @@ describe("expiry is decided by PostgreSQL's clock", () => {
   it("the cooldown is also read from PostgreSQL time", async () => {
     await dbService.send({ email: EMAIL });
     assert.equal(await errorCode(dbService.resend({ email: EMAIL })), "RESEND_COOLDOWN");
-    await pool.query("UPDATE email_otps SET created_at = created_at - interval '1 minute', expires_at = expires_at - interval '1 minute', resend_available_at = resend_available_at - interval '1 minute'");
+    await pool.query(
+      `UPDATE login_details SET pending_otp = jsonb_set(jsonb_set(jsonb_set(
+         pending_otp,
+         '{registration,created_at}', to_jsonb(((pending_otp->'registration'->>'created_at')::timestamptz - interval '1 minute')::text)),
+         '{registration,expires_at}', to_jsonb(((pending_otp->'registration'->>'expires_at')::timestamptz - interval '1 minute')::text)),
+         '{registration,resend_available_at}', to_jsonb(((pending_otp->'registration'->>'resend_available_at')::timestamptz - interval '1 minute')::text))
+       WHERE pending_otp->'registration' IS NOT NULL`
+    );
     assert.equal((await dbService.resend({ email: EMAIL })).alreadySent, false);
   });
 });

@@ -48,9 +48,53 @@ const fieldsFor = (email = EMAIL, over = {}) => {
   return { firstName, lastName, role, phone, email, password };
 };
 const register = (token, fields = fieldsFor(), ip) => registrations.register({ fields, verificationToken: token, ip });
-const all = async (table) => (await pool.query(`SELECT * FROM ${table} ORDER BY created_at`)).rows;
+/** Returns all current OTP+token entries across all login_details rows, ordered by created_at. */
+const allOtps = async () => {
+  const { rows } = await pool.query(
+    `SELECT ld.email_normalized, p.key AS purpose, p.value AS otp
+       FROM login_details ld, jsonb_each(COALESCE(ld.pending_otp, '{}'::jsonb)) p
+      WHERE p.key NOT LIKE '%_sends' AND p.value IS NOT NULL
+      ORDER BY (p.value->>'created_at')::timestamptz, ld.email_normalized`,
+  );
+  return rows.map(({ email_normalized, purpose, otp }) => ({
+    email_normalized,
+    purpose,
+    id: otp.id,
+    code_hash: otp.code_hash,
+    created_at: otp.created_at ? new Date(otp.created_at) : null,
+    expires_at: otp.expires_at ? new Date(otp.expires_at) : null,
+    resend_available_at: otp.resend_available_at ? new Date(otp.resend_available_at) : null,
+    attempts: otp.attempts ?? 0,
+    verified_at: otp.verified_at ? new Date(otp.verified_at) : null,
+    invalidated_at: otp.invalidated_at ? new Date(otp.invalidated_at) : null,
+    verification_token_hash: otp.verification_token_hash ?? null,
+    consumed_at: otp.verification_token_consumed_at ?? null,
+  }));
+};
+/** Returns all verification-token entries (OTPs that have a token hash set), ordered by created_at. */
+const allTokens = async () => (await allOtps()).filter((r) => r.verification_token_hash !== null);
+const all = async (table) => {
+  if (table === "email_verification_tokens") return allTokens();
+  if (table === "email_otps") return allOtps();
+  return (await pool.query(`SELECT * FROM ${table} ORDER BY created_at`)).rows;
+};
 const countRegistrations = async () => (await pool.query("SELECT COUNT(*) FROM login_details WHERE role = 'parent'")).rows[0].count * 1;
-const tokenRow = async () => (await all("email_verification_tokens"))[0];
+/** Returns the current registration-purpose token row for the given email. */
+const tokenRow = async (email = EMAIL) => {
+  const { rows } = await pool.query(
+    `SELECT pending_otp->'registration' AS otp
+       FROM login_details
+      WHERE email_normalized = $1
+        AND pending_otp->'registration'->>'verification_token_hash' IS NOT NULL`,
+    [email],
+  );
+  if (!rows[0]) return null;
+  const otp = rows[0].otp;
+  return {
+    consumed_at: otp.verification_token_consumed_at ?? null,
+    verification_token_hash: otp.verification_token_hash ?? null,
+  };
+};
 const loginRow = async (email = EMAIL) => (await pool.query("SELECT * FROM login_details WHERE email_normalized = $1", [email])).rows[0];
 
 describe("successful registration", () => {
@@ -66,8 +110,8 @@ describe("successful registration", () => {
       { f: row.first_name, l: row.last_name, p: row.phone, e: row.email_normalized },
       { f: "Asha", l: "Rao", p: "9876543210", e: EMAIL },
     );
-    const t = await tokenRow();
-    assert.ok(t.consumed_at, "token must be spent");
+    const t = await tokenRow(EMAIL);
+    assert.ok(t && t.consumed_at, "token must be spent");
     assert.ok(row.email_verified_at, "verified-at must be set");
   });
 
@@ -105,7 +149,7 @@ describe("token checks: nothing is created, and a rejected request never burns a
       assert.equal(await errorCode(register(bad)), "VERIFICATION_REQUIRED", String(bad).slice(0, 20));
     }
     assert.equal(await countRegistrations(), 0);
-    assert.equal((await tokenRow()).consumed_at, null);
+    assert.equal((await tokenRow(EMAIL))?.consumed_at ?? null, null);
   });
 
   it("an already-used token is rejected the second time", async () => {
@@ -134,7 +178,7 @@ describe("token checks: nothing is created, and a rejected request never burns a
     const tokenA = await verifiedToken("a@example.com");
     assert.equal(await errorCode(register(tokenA, fieldsFor("b@example.com"))), "VERIFICATION_REQUIRED");
     assert.equal(await countRegistrations(), 0);
-    assert.equal((await tokenRow()).consumed_at, null, "mismatch must not spend the token");
+    assert.equal((await tokenRow("a@example.com"))?.consumed_at ?? null, null, "mismatch must not spend the token");
     await register(tokenA, fieldsFor("a@example.com")); // its real owner can still use it
     assert.equal(await countRegistrations(), 1);
   });
@@ -156,9 +200,10 @@ describe("duplicate email", () => {
     const rows = await pool.query("SELECT * FROM login_details WHERE role = 'parent'").then(r => r.rows);
     assert.equal(rows.length, 1);
     assert.equal(rows[0].first_name, "First");
+    // In the new schema the second OTP send replaces the first; only 1 token entry exists (the second, unspent).
     const tokens = await all("email_verification_tokens");
-    assert.equal(tokens.length, 2);
-    assert.equal(tokens[1].consumed_at, null, "rolled back: the second token is unspent");
+    assert.equal(tokens.length, 1);
+    assert.equal(tokens[0].consumed_at, null, "rolled back: the second token is unspent");
     assert.equal(await otp.consumeVerificationToken({ email: EMAIL, token: second }), true);
   });
 
@@ -183,11 +228,11 @@ describe("atomicity: database failures roll the token back too", () => {
 
     await assert.rejects(broken.register({ fields: fieldsFor(), verificationToken: token }), /simulated database failure/);
     assert.equal(await countRegistrations(), 0);
-    assert.equal((await tokenRow()).consumed_at, null, "token consumption must roll back with the failed insert");
+    assert.equal((await tokenRow(EMAIL))?.consumed_at ?? null, null, "token consumption must roll back with the failed insert");
 
     await register(token); // the same token now works once the database is healthy
     assert.equal(await countRegistrations(), 1);
-    assert.ok((await tokenRow()).consumed_at);
+    assert.ok((await tokenRow(EMAIL))?.consumed_at);
   });
 
   it("a failed COMMIT persists neither the registration nor the token spend", async () => {
@@ -195,17 +240,17 @@ describe("atomicity: database failures roll the token back too", () => {
     const broken = createRegistrationService({ db: failingDb(pool, /^COMMIT$/), emailOtp: otp, sessions, passwords: sessions.passwords });
     await assert.rejects(broken.register({ fields: fieldsFor(), verificationToken: token }), /simulated database failure/);
     assert.equal(await countRegistrations(), 0);
-    assert.equal((await tokenRow()).consumed_at, null);
+    assert.equal((await tokenRow(EMAIL))?.consumed_at ?? null, null);
     await register(token);
     assert.equal(await countRegistrations(), 1);
   });
 
   it("a failed token spend creates nothing", async () => {
     const token = await verifiedToken();
-    const broken = createRegistrationService({ db: failingDb(pool, /UPDATE email_verification_tokens/), emailOtp: otp, sessions, passwords: sessions.passwords });
+    const broken = createRegistrationService({ db: failingDb(pool, /verification_token_consumed_at/), emailOtp: otp, sessions, passwords: sessions.passwords });
     await assert.rejects(broken.register({ fields: fieldsFor(), verificationToken: token }), /simulated database failure/);
     assert.equal(await countRegistrations(), 0);
-    assert.equal((await tokenRow()).consumed_at, null);
+    assert.equal((await tokenRow(EMAIL))?.consumed_at ?? null, null);
   });
 
   it("a constraint violation raised by the database (not caught by validation) rolls everything back", async () => {
@@ -214,7 +259,7 @@ describe("atomicity: database failures roll the token back too", () => {
     const err = await register(token, fieldsFor(EMAIL, { firstName: "x".repeat(101) })).catch((e) => e);
     assert.equal(err.code, "23514");
     assert.equal(await countRegistrations(), 0);
-    assert.equal((await tokenRow()).consumed_at, null);
+    assert.equal((await tokenRow(EMAIL))?.consumed_at ?? null, null);
   });
 });
 
@@ -229,14 +274,15 @@ describe("concurrency", () => {
     assert.equal(await countRegistrations(), 1);
   });
 
-  it("two different valid tokens for the same email: exactly one registration, the loser's token is unspent", async () => {
-    const first = await verifiedToken();
-    const second = await verifiedToken(); // a second OTP round for the same email
-    const results = await Promise.allSettled([register(first), register(second)]);
+  it("concurrent requests with the same token: exactly one registration, the winner's token is spent", async () => {
+    // In the new JSONB schema a second OTP send replaces the first, so only one token can be valid at a
+    // time per email. Concurrent registration requests therefore race with the same token.
+    const token = await verifiedToken();
+    const results = await Promise.allSettled([register(token), register(token)]);
 
     assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
     const loser = results.find((r) => r.status === "rejected");
-    assert.equal(loser.reason.code, "EMAIL_ALREADY_REGISTERED");
+    assert.ok(["VERIFICATION_REQUIRED", "EMAIL_ALREADY_REGISTERED"].includes(loser.reason.code));
     assert.equal(await countRegistrations(), 1);
     const spent = (await all("email_verification_tokens")).filter((t) => t.consumed_at);
     assert.equal(spent.length, 1, "only the winner's token is spent");

@@ -67,8 +67,8 @@ describe("the public response never reveals whether an account exists", () => {
 
   it("an unknown email still gets a real challenge, so everything after it behaves the same", async () => {
     await requestReset(UNKNOWN);
-    const rows = (await pool.query("SELECT purpose, verified_at FROM email_otps WHERE email_normalized = $1", [UNKNOWN])).rows;
-    assert.deepEqual(rows.map((r) => r.purpose), ["password_reset"]);
+    const rows = (await pool.query(`SELECT pending_otp->'password_reset'->>'verified_at' AS verified_at FROM login_details WHERE email_normalized = $1 AND pending_otp->'password_reset' IS NOT NULL`, [UNKNOWN])).rows;
+    assert.deepEqual(rows.length, 1);
     assert.equal(rows[0].verified_at, null);
   });
 
@@ -166,7 +166,7 @@ describe("the generic email-otp routes cannot be used for password reset", () =>
       const res = await h.api.post(`/api/email-otp/${path}`, { email: EMAIL, purpose: "password_reset", ...extra });
       assert.equal(res.status, 400, path);
     }
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM email_otps WHERE purpose = 'password_reset'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE pending_otp->'password_reset' IS NOT NULL")).rows[0].n, 0);
   });
 });
 
@@ -199,7 +199,7 @@ describe("resetting the password", () => {
     assert.ok(changed_at >= created_at);
     const everything = JSON.stringify([
       (await pool.query("SELECT password_hash FROM login_details WHERE email_normalized = $1", [EMAIL])).rows,
-      (await pool.query("SELECT * FROM email_otps, email_verification_tokens")).rows,
+      (await pool.query("SELECT pending_otp FROM login_details")).rows,
     ]);
     assert.ok(!everything.includes(NEW_PASSWORD) && !everything.includes(TEST_PASSWORD));
     assert.ok(!JSON.stringify(res.body).includes(NEW_PASSWORD));
@@ -416,7 +416,7 @@ describe("concurrency", () => {
     const [{ password_hash: after }] = (await pool.query("SELECT password_hash FROM login_details WHERE email_normalized = 'fresh@example.com'")).rows;
     assert.equal(after, before);
     assert.equal((await h.api.get("/api/auth/session", { cookie })).status, 200, "the session was not revoked");
-    assert.equal((await pool.query("SELECT consumed_at FROM email_verification_tokens WHERE purpose = 'password_reset'")).rows[0].consumed_at, null);
+    assert.equal((await pool.query(`SELECT pending_otp->'password_reset'->>'verification_token_consumed_at' AS consumed_at FROM login_details WHERE email_normalized = 'fresh@example.com'`)).rows[0]?.consumed_at ?? null, null);
     assert.equal(broken.sender.notices.length, 0);
   });
 });

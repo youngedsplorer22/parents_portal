@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { withTransaction } from "../../db/transaction.js";
 import { recordAudit } from "../staff/audit.js";
 import { forbiddenError } from "../staff/errors.js";
@@ -7,7 +8,6 @@ import {
   lookupRateLimitedError,
   notFoundError,
   publicTripNotFoundError,
-  schoolArchivedError,
   schoolExistsError,
   tripLockedError,
   tripNotOpenError,
@@ -18,14 +18,11 @@ import { slugify } from "./slug.js";
 import { SLUG, normalizeSchoolName } from "./validation.js";
 
 const UNIQUE_VIOLATION = "23505";
-/** The school's logo version (null without a logo), for logoUrl. Needs the school aliased as `s`. */
-const LOGO_VERSION = "(SELECT floor(extract(epoch FROM l.updated_at) * 1000)::bigint FROM school_logos l WHERE l.school_id = s.id) AS logo_version";
-/** The public page of a trip: /join/<school>/<branch>/<trip>. Words only, no secret: see resolvePublicTrip. */
-export const publicPath = (r) => `/join/${r.school_slug}/${r.school_branch_slug}/${r.slug}`;
+/** The public page of a trip: /join/<school>/<branch>/<trip>. */
+export const publicPath = (r) => `/join/${r.school_key}/${r.branch_key}/${r.trip_key}`;
 
 /**
- * What a staff role may do to a trip's status. Conservative default (needs the lead's approval):
- * sales can open a draft and close an active trip; only an admin can reopen, or archive.
+ * What a staff role may do to a trip's status.
  */
 const TRANSITIONS = {
   draft: { active: ["admin", "sales"], archived: ["admin"] },
@@ -34,16 +31,23 @@ const TRANSITIONS = {
   archived: {},
 };
 
+// Schools are now derived from school_details rows grouped by school_id.
+// No separate schools table exists. This in-memory map caches newly created
+// school descriptors until their first trip is inserted into school_details.
+// Single-process only; a restart before the first trip is lost (ops.js always
+// creates school + trip in the same command).
+const pendingSchools = new Map();
+
 const schoolRow = (r) => ({
   id: r.id,
   name: r.name,
   branch: r.branch ?? null,
   slug: r.slug,
   branchSlug: r.branch_slug,
-  logoUrl: logoUrl(r.slug, r.branch_slug, r.logo_version),
-  status: r.status,
+  logoUrl: logoUrl(r.slug, r.branch_slug, r.logo_version ?? null),
+  status: r.status ?? "active",
   createdAt: r.created_at,
-  archivedAt: r.archived_at,
+  archivedAt: r.archived_at ?? null,
   tripCount: r.trip_count === undefined ? undefined : Number(r.trip_count),
 });
 
@@ -51,15 +55,15 @@ const tripRow = (r) => ({
   id: r.id,
   schoolId: r.school_id,
   schoolName: r.school_name,
-  schoolBranch: r.school_branch ?? null,
-  title: r.title,
+  schoolBranch: r.branch_name ?? null,
+  title: r.trip_title,
   tourType: r.tour_type,
   destination: r.destination,
   academicYear: r.academic_year,
   paymentMode: r.payment_mode,
   status: r.status,
   templateKey: r.template_key,
-  slug: r.slug,
+  slug: r.trip_key,
   publicRegistration: r.public_registration,
   publicPath: publicPath(r),
   opensAt: r.opens_at,
@@ -67,16 +71,12 @@ const tripRow = (r) => ({
   createdAt: r.created_at,
 });
 
-
+// Schools are derived from school_details rows; school_created_by = trip creator.
+// school_status is always 'active' since we no longer track school-level archival.
 const TRIP_SELECT = `
-  SELECT t.*, s.name AS school_name, s.branch AS school_branch, s.slug AS school_slug, s.branch_slug AS school_branch_slug,
-         s.created_by AS school_created_by
-    FROM trips t JOIN schools s ON s.id = t.school_id`;
+  SELECT sd.*, sd.created_by AS school_created_by, 'active'::text AS school_status
+    FROM school_details sd`;
 
-/**
- * The first free slug for `base`: base, base-2, base-3 ... among `taken`. The caller holds an advisory lock for the
- * scope, and the database's unique constraint is the final guarantee.
- */
 function firstFree(base, taken) {
   if (!taken.has(base)) return base;
   for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
@@ -100,7 +100,7 @@ export function createCatalogService({ db, config }) {
     return { ...t, publicUrl: publicUrlFor(config, t.templateKey, t.publicPath) };
   };
   /**
-   * Ownership: an admin manages every school; a salesperson manages the schools THEY created (schools.created_by) and
+   * Ownership: an admin manages every school; a salesperson manages the schools THEY created (trips.created_by) and
    * every trip of those schools. Anything else is answered as "not found", so ids of other people's records reveal
    * nothing. Enforced here, on every read and write, whatever the client sends.
    */
@@ -108,82 +108,115 @@ export function createCatalogService({ db, config }) {
 
   // ------------------------------------------------------------------ schools
   async function listSchools(actor, { includeArchived = false } = {}) {
-    const where = [];
     const params = [];
-    if (!includeArchived) where.push("s.status = 'active'");
+    const where = ["school_id IS NOT NULL"];
+    // Schools are always 'active' in the new schema (no school-level archival); includeArchived has no effect.
     if (actor?.role !== "admin") {
       params.push(actor?.id ?? null);
-      where.push(`s.created_by = $${params.length}`);
+      where.push(`created_by = $${params.length}`);
     }
     const { rows } = await db.query(
-      `SELECT s.*, (SELECT count(*) FROM trips t WHERE t.school_id = s.id) AS trip_count, ${LOGO_VERSION}
-         FROM schools s ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-        ORDER BY s.name_normalized LIMIT 500`,
+      `SELECT school_id AS id,
+              MIN(school_name) AS name,
+              MIN(branch_name) AS branch,
+              MIN(school_key) AS slug,
+              MIN(branch_key) AS branch_slug,
+              MIN(created_by) AS created_by,
+              COUNT(*)::int AS trip_count,
+              'active'::text AS status,
+              NULL::timestamptz AS archived_at,
+              MIN(created_at) AS created_at,
+              MAX(CASE WHEN school_logo_data IS NOT NULL THEN floor(extract(epoch FROM school_logo_updated_at) * 1000)::bigint END) AS logo_version
+         FROM school_details
+        WHERE ${where.join(" AND ")}
+        GROUP BY school_id
+        ORDER BY MIN(school_name) LIMIT 500`,
       params,
     );
     return rows.map(schoolRow);
   }
 
   async function createSchool(actor, { name, branch = null }) {
-    return withTransaction(db, async (client) => {
-      // The address words are fixed now and never change on a rename, so an address can't be moved to another school.
-      const branchSlug = branch ? slugify(branch, "branch") : "main";
-      const base = slugify(name, "school");
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`school-slug:${base}:${branchSlug}`]);
+    // The address words are fixed now and never change on a rename, so an address can't be moved to another school.
+    const branchSlug = branch ? slugify(branch, "branch") : "main";
+    const base = slugify(name, "school");
+    const id = randomUUID();
+    let descriptor;
+    await withTransaction(db, async (client) => {
+      // Serialise concurrent creates for the same base slug so races resolve to exactly one winner.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`school-create:${branchSlug}:${base}`]);
+      // Check DB for schools that already have trips with these slugs.
+      const { rows: existing } = await client.query(
+        "SELECT 1 FROM school_details WHERE school_key = $1 AND branch_key = $2 LIMIT 1",
+        [base, branchSlug],
+      );
+      if (existing.length > 0) throw schoolExistsError();
+      // Check in-memory pending for schools created but not yet given a trip.
+      for (const [, s] of pendingSchools) {
+        if (s.slug === base && s.branchSlug === branchSlug) throw schoolExistsError();
+      }
+      // Check for similar slugs to pick a unique one.
       const { rows: taken } = await client.query(
-        "SELECT slug FROM schools WHERE branch_slug = $1 AND (slug = $2 OR slug LIKE $2 || '-%')",
+        "SELECT school_key FROM school_details WHERE branch_key = $1 AND (school_key = $2 OR school_key LIKE $2 || '-%')",
         [branchSlug, base],
       );
-      const slug = firstFree(base, new Set(taken.map((r) => r.slug)));
-      try {
-        const { rows } = await client.query(
-          `INSERT INTO schools (name, name_normalized, branch, branch_normalized, slug, branch_slug, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-          [name, normalizeSchoolName(name), branch, branch ? normalizeSchoolName(branch) : "", slug, branchSlug, actor.id],
-        );
-        await recordAudit(client, actor, "school.create", "school", rows[0].id, { name, branch });
-        // a new school has no logo yet (logo_version is absent, so logoUrl is null)
-        return schoolRow(rows[0]);
-      } catch (err) {
-        if (err?.code === UNIQUE_VIOLATION && err.constraint === "schools_name_key") throw schoolExistsError();
-        throw err;
-      }
+      const slug = firstFree(base, new Set(taken.map((r) => r.school_key)));
+      descriptor = { id, name, branch: branch ?? null, slug, branchSlug, createdBy: actor.id, status: "active", createdAt: new Date() };
+      // Write to in-memory cache inside the transaction so subsequent lock-holders can see it.
+      pendingSchools.set(id, descriptor);
+      await recordAudit(client, actor, "school.create", "school", id, { name, branch });
+    });
+    return schoolRow({
+      id, name, branch: branch ?? null, slug: descriptor.slug, branch_slug: branchSlug,
+      status: "active", created_at: descriptor.createdAt, archived_at: null,
+      trip_count: 0, logo_version: null,
     });
   }
 
-  /** Renaming and archiving are admin-only. */
-  async function updateSchool(actor, id, { name, branch, status }) {
+  /** Renaming is admin-only. School-level status/archival is not supported (no schools table). */
+  async function updateSchool(actor, id, { name, branch }) {
     if (actor.role !== "admin") throw forbiddenError();
     return withTransaction(db, async (client) => {
-      const { rows } = await client.query("SELECT * FROM schools WHERE id = $1 FOR UPDATE", [id]);
+      // Lock all rows for this school before reading aggregate info.
+      await client.query("SELECT id FROM school_details WHERE school_id = $1 FOR UPDATE", [id]);
+      const { rows } = await client.query(
+        `SELECT school_id, MIN(school_name) AS school_name, MIN(branch_name) AS branch_name,
+                MIN(school_key) AS school_key, MIN(branch_key) AS branch_key,
+                COUNT(*)::int AS trip_count, MIN(created_at) AS created_at,
+                MAX(CASE WHEN school_logo_data IS NOT NULL THEN floor(extract(epoch FROM school_logo_updated_at) * 1000)::bigint END) AS logo_version
+           FROM school_details WHERE school_id = $1 GROUP BY school_id`,
+        [id],
+      );
       if (!rows[0]) throw notFoundError();
-      const school = rows[0];
-      try {
-        const next = await client.query(
-          `UPDATE schools SET
-              name = COALESCE($2, name),
-              name_normalized = COALESCE($3, name_normalized),
-              status = COALESCE($4, status),
-              archived_at = CASE WHEN COALESCE($4, status) = 'archived' THEN COALESCE(archived_at, clock_timestamp()) ELSE NULL END,
-              branch = CASE WHEN $5 THEN $6 ELSE branch END,
-              branch_normalized = CASE WHEN $5 THEN $7 ELSE branch_normalized END,
-              updated_at = clock_timestamp()
-            WHERE id = $1 RETURNING *, ${LOGO_VERSION.replaceAll("s.id", "schools.id")}`,
-          [id, name ?? null, name ? normalizeSchoolName(name) : null, status ?? null, branch !== undefined, branch ?? null, branch ? normalizeSchoolName(branch) : ""],
+      const current = rows[0];
+      if (name !== undefined || branch !== undefined) {
+        await client.query(
+          `UPDATE school_details
+              SET school_name = COALESCE($2, school_name),
+                  branch_name = CASE WHEN $3 THEN $4 ELSE branch_name END,
+                  updated_at = clock_timestamp()
+            WHERE school_id = $1`,
+          [id, name ?? null, branch !== undefined, branch ?? null],
         );
-        await recordAudit(client, actor, "school.update", "school", id, {
-          name: name ?? undefined,
-          previousName: name ? school.name : undefined,
-          branch: branch !== undefined ? branch : undefined,
-          previousBranch: branch !== undefined ? school.branch : undefined,
-          status: status ?? undefined,
-          previousStatus: status ? school.status : undefined,
-        });
-        return schoolRow(next.rows[0]);
-      } catch (err) {
-        if (err?.code === UNIQUE_VIOLATION && err.constraint === "schools_name_key") throw schoolExistsError();
-        throw err;
       }
+      await recordAudit(client, actor, "school.update", "school", id, {
+        name: name ?? undefined,
+        previousName: name ? current.school_name : undefined,
+        branch: branch !== undefined ? branch : undefined,
+        previousBranch: branch !== undefined ? current.branch_name : undefined,
+      });
+      return schoolRow({
+        id,
+        name: name ?? current.school_name,
+        branch: branch !== undefined ? (branch ?? null) : current.branch_name,
+        slug: current.school_key,
+        branch_slug: current.branch_key,
+        status: "active",
+        created_at: current.created_at,
+        archived_at: null,
+        trip_count: current.trip_count,
+        logo_version: current.logo_version,
+      });
     });
   }
 
@@ -193,14 +226,14 @@ export function createCatalogService({ db, config }) {
     const params = [];
     if (schoolId) {
       params.push(schoolId);
-      where.push(`t.school_id = $${params.length}`);
+      where.push(`sd.school_id = $${params.length}`);
     }
     if (actor?.role !== "admin") {
       params.push(actor?.id ?? null);
-      where.push(`s.created_by = $${params.length}`);
+      where.push(`sd.created_by = $${params.length}`);
     }
     const { rows } = await db.query(
-      `${TRIP_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY t.created_at DESC LIMIT 500`,
+      `${TRIP_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY sd.created_at DESC LIMIT 500`,
       params,
     );
     return rows.map(toTrip);
@@ -208,36 +241,59 @@ export function createCatalogService({ db, config }) {
 
   /** One trip, if `actor` may manage it (no actor: internal use after a change the caller already authorised). */
   async function getTrip(id, actor = null) {
-    const { rows } = await db.query(`${TRIP_SELECT} WHERE t.id = $1`, [id]);
+    const { rows } = await db.query(`${TRIP_SELECT} WHERE sd.id = $1`, [id]);
     if (!rows[0] || (actor && !mayManage(actor, rows[0].school_created_by))) throw notFoundError();
     return toTrip(rows[0]);
   }
 
-  /** Always created as a draft; the status and template are never taken from the client. */
-  async function createTrip(actor, schoolId, input) {
+  /**
+   * Creates a trip. `schoolIdOrDescriptor` is either a UUID (existing school with rows in school_details) or the
+   * school descriptor object returned by createSchool (for a brand-new school before its first trip exists in DB).
+   */
+  async function createTrip(actor, schoolIdOrDescriptor, input) {
+    const isDescriptor = typeof schoolIdOrDescriptor === "object" && schoolIdOrDescriptor !== null;
     return withTransaction(db, async (client) => {
-      const { rows: schools } = await client.query("SELECT id, status, created_by, slug, branch_slug, name, branch FROM schools WHERE id = $1 FOR SHARE", [schoolId]);
-      if (!schools[0] || !mayManage(actor, schools[0].created_by)) throw notFoundError();
-      if (schools[0].status !== "active") throw schoolArchivedError();
-      const school = schools[0];
+      let school;
+      if (isDescriptor) {
+        school = schoolIdOrDescriptor;
+      } else {
+        const schoolId = schoolIdOrDescriptor;
+        // Check in-memory cache for a school created in this process before its first trip.
+        if (pendingSchools.has(schoolId)) {
+          school = pendingSchools.get(schoolId);
+        } else {
+          const { rows } = await client.query(
+            `SELECT school_id AS id, school_name AS name, branch_name AS branch,
+                    school_key AS slug, branch_key AS "branchSlug", created_by AS "createdBy"
+               FROM school_details WHERE school_id = $1 ORDER BY created_at LIMIT 1 FOR SHARE`,
+            [schoolId],
+          );
+          if (!rows[0]) throw notFoundError();
+          school = { ...rows[0], status: "active" };
+        }
+      }
+      const createdBy = school.createdBy ?? school.created_by ?? null;
+      if (!mayManage(actor, createdBy)) throw notFoundError();
+
       // The trip's address word is fixed now (unique within the school) and never changes on a rename.
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`trip-slug:${schoolId}`]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`trip-slug:${school.id}`]);
       const base = slugify(input.title, "trip");
-      const { rows: taken } = await client.query("SELECT slug FROM trips WHERE school_id = $1 AND (slug = $2 OR slug LIKE $2 || '-%')", [schoolId, base]);
-      const slug = firstFree(base, new Set(taken.map((r) => r.slug)));
+      const { rows: taken } = await client.query(
+        "SELECT trip_key FROM school_details WHERE school_id = $1 AND (trip_key = $2 OR trip_key LIKE $2 || '-%')",
+        [school.id, base],
+      );
+      const slug = firstFree(base, new Set(taken.map((r) => r.trip_key)));
       const { rows } = await client.query(
-        `INSERT INTO trips (school_id, title, tour_type, destination, academic_year, payment_mode, opens_at, closes_at, created_by, slug)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-        [schoolId, input.title, input.tourType, input.destination ?? null, input.academicYear ?? null, input.paymentMode, input.opensAt ?? null, input.closesAt ?? null, actor.id, slug],
+        `INSERT INTO school_details (school_id, school_key, branch_key, trip_key, school_name, branch_name,
+           trip_title, tour_type, destination, academic_year, payment_mode, opens_at, closes_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+        [school.id, school.slug, school.branchSlug ?? school.branch_slug ?? "main", slug,
+         school.name, school.branch ?? null,
+         input.title, input.tourType, input.destination ?? null, input.academicYear ?? null,
+         input.paymentMode, input.opensAt ?? null, input.closesAt ?? null, actor.id],
       );
-      await client.query(
-        `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, branch_name, trip_title, tour_type, destination, payment_mode, academic_year, opens_at, closes_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-         ON CONFLICT (school_key, branch_key, trip_key) DO NOTHING`,
-        [school.slug, school.branch_slug ?? "main", slug, school.name, school.branch ?? null,
-         input.title, input.tourType, input.destination ?? null, input.paymentMode,
-         input.academicYear ?? null, input.opensAt ?? null, input.closesAt ?? null],
-      );
+      // First trip persisted: remove from in-memory pending cache.
+      pendingSchools.delete(school.id);
       await recordAudit(client, actor, "trip.create", "trip", rows[0].id, {
         title: input.title,
         tourType: input.tourType,
@@ -250,10 +306,7 @@ export function createCatalogService({ db, config }) {
 
   async function updateTrip(actor, id, patch) {
     await withTransaction(db, async (client) => {
-      const { rows } = await client.query(
-        "SELECT t.*, s.created_by AS school_created_by, s.slug AS school_slug, COALESCE(s.branch_slug, 'main') AS school_branch_slug FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
-        [id],
-      );
+      const { rows } = await client.query(`${TRIP_SELECT} WHERE sd.id = $1 FOR UPDATE OF sd`, [id]);
       const trip = rows[0];
       if (!trip || !mayManage(actor, trip.school_created_by)) throw notFoundError();
       if (trip.status === "archived") throw invalidTransitionError("archived", "edited");
@@ -264,7 +317,7 @@ export function createCatalogService({ db, config }) {
 
       const has = (k) => Object.prototype.hasOwnProperty.call(patch, k);
       const merged = {
-        title: patch.title ?? trip.title,
+        title: patch.title ?? trip.trip_title,
         tourType: patch.tourType ?? trip.tour_type,
         paymentMode: patch.paymentMode ?? trip.payment_mode,
         destination: has("destination") ? patch.destination : trip.destination,
@@ -273,17 +326,11 @@ export function createCatalogService({ db, config }) {
         closesAt: has("closesAt") ? patch.closesAt : trip.closes_at,
       };
       await client.query(
-        `UPDATE trips SET title = $2, tour_type = $3, payment_mode = $4, destination = $5,
-                          opens_at = $6, closes_at = $7, academic_year = $8, updated_at = clock_timestamp()
+        `UPDATE school_details SET trip_title = $2, tour_type = $3, payment_mode = $4, destination = $5,
+                                   academic_year = $6, opens_at = $7, closes_at = $8, updated_at = clock_timestamp()
           WHERE id = $1`,
-        [id, merged.title, merged.tourType, merged.paymentMode, merged.destination ?? null, merged.opensAt ?? null, merged.closesAt ?? null, merged.academicYear ?? null],
-      );
-      await client.query(
-        `UPDATE school_details SET trip_title = $4, tour_type = $5, payment_mode = $6, destination = $7,
-                                   academic_year = $8, opens_at = $9, closes_at = $10, updated_at = clock_timestamp()
-          WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3`,
-        [trip.school_slug, trip.school_branch_slug, trip.slug, merged.title, merged.tourType, merged.paymentMode,
-         merged.destination ?? null, merged.academicYear ?? null, merged.opensAt ?? null, merged.closesAt ?? null],
+        [id, merged.title, merged.tourType, merged.paymentMode, merged.destination ?? null,
+         merged.academicYear ?? null, merged.opensAt ?? null, merged.closesAt ?? null],
       );
       await recordAudit(client, actor, "trip.update", "trip", id, {
         title: merged.title,
@@ -296,23 +343,19 @@ export function createCatalogService({ db, config }) {
 
   async function changeTripStatus(actor, id, status) {
     await withTransaction(db, async (client) => {
-      const { rows } = await client.query(
-        "SELECT t.id, t.slug, t.status, s.status AS school_status, s.created_by AS school_created_by, s.slug AS school_slug, COALESCE(s.branch_slug, 'main') AS school_branch_slug FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
-        [id],
-      );
+      const { rows } = await client.query(`${TRIP_SELECT} WHERE sd.id = $1 FOR UPDATE OF sd`, [id]);
       const trip = rows[0];
       if (!trip || !mayManage(actor, trip.school_created_by)) throw notFoundError();
       const allowedRoles = TRANSITIONS[trip.status]?.[status];
       if (!allowedRoles) throw invalidTransitionError(trip.status, status);
       if (!allowedRoles.includes(actor.role)) throw forbiddenError();
-      if (status === "active" && trip.school_status !== "active") throw schoolArchivedError();
-      await client.query("UPDATE trips SET status = $2, updated_at = clock_timestamp() WHERE id = $1", [id, status]);
+      // school_status is always 'active' in the new schema; schoolArchivedError is never thrown here.
       await client.query(
-        `UPDATE school_details SET status = $4,
-            archived_at = CASE WHEN $4 = 'archived' THEN COALESCE(archived_at, clock_timestamp()) ELSE NULL END,
+        `UPDATE school_details SET status = $2,
+            archived_at = CASE WHEN $2 = 'archived' THEN COALESCE(archived_at, clock_timestamp()) ELSE NULL END,
             updated_at = clock_timestamp()
-          WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3`,
-        [trip.school_slug, trip.school_branch_slug, trip.slug, status],
+          WHERE id = $1`,
+        [id, status],
       );
       await recordAudit(client, actor, "trip.status_change", "trip", id, { from: trip.status, to: status });
     });
@@ -325,18 +368,13 @@ export function createCatalogService({ db, config }) {
    */
   async function setPublicRegistration(actor, id, enabled) {
     await withTransaction(db, async (client) => {
-      const { rows } = await client.query(
-        "SELECT t.id, t.slug, t.status, t.public_registration, s.created_by AS school_created_by, s.slug AS school_slug, COALESCE(s.branch_slug, 'main') AS school_branch_slug FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1 FOR UPDATE OF t",
-        [id],
-      );
+      const { rows } = await client.query(`${TRIP_SELECT} WHERE sd.id = $1 FOR UPDATE OF sd`, [id]);
       if (!rows[0] || !mayManage(actor, rows[0].school_created_by)) throw notFoundError();
       if (rows[0].status === "archived") throw invalidTransitionError("archived", "changed");
       if (rows[0].public_registration === enabled) return; // nothing to change, nothing to audit
-      await client.query("UPDATE trips SET public_registration = $2, updated_at = clock_timestamp() WHERE id = $1", [id, enabled]);
       await client.query(
-        `UPDATE school_details SET public_registration = $4, updated_at = clock_timestamp()
-          WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3`,
-        [rows[0].school_slug, rows[0].school_branch_slug, rows[0].slug, enabled],
+        "UPDATE school_details SET public_registration = $2, updated_at = clock_timestamp() WHERE id = $1",
+        [id, enabled],
       );
       await recordAudit(client, actor, enabled ? "trip.public_on" : "trip.public_off", "trip", id, { publicRegistration: enabled });
     });
@@ -354,19 +392,15 @@ export function createCatalogService({ db, config }) {
     if (!type) throw logoInvalidError("Upload a PNG, JPEG or WebP image.");
     if (bytes.length > LOGO_MAX_BYTES) throw logoInvalidError("The logo can be at most 512 KB.");
     await withTransaction(db, async (client) => {
-      const { rows } = await client.query("SELECT id, slug, branch_slug FROM schools WHERE id = $1 FOR UPDATE", [id]);
-      if (!rows[0]) throw notFoundError();
-      const { slug, branch_slug: branchSlug } = rows[0];
-      await client.query(
-        `INSERT INTO school_logos (school_id, content_type, data, updated_by, updated_at) VALUES ($1, $2, $3, $4, clock_timestamp())
-         ON CONFLICT (school_id) DO UPDATE SET content_type = EXCLUDED.content_type, data = EXCLUDED.data,
-                                               updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
-        [id, type, bytes, actor.id],
+      const { rows } = await client.query(
+        "SELECT school_id FROM school_details WHERE school_id = $1 LIMIT 1 FOR UPDATE",
+        [id],
       );
+      if (!rows[0]) throw notFoundError();
       await client.query(
-        `UPDATE school_details SET school_logo_data = $3, school_logo_type = $4, school_logo_updated_at = clock_timestamp(), updated_at = clock_timestamp()
-          WHERE school_key = $1 AND branch_key = $2`,
-        [slug, branchSlug ?? "main", bytes, type],
+        `UPDATE school_details SET school_logo_data = $2, school_logo_type = $3, school_logo_updated_at = clock_timestamp(), updated_at = clock_timestamp()
+          WHERE school_id = $1`,
+        [id, bytes, type],
       );
       await recordAudit(client, actor, "school.logo_set", "school", id, { contentType: type, bytes: bytes.length });
     });
@@ -376,16 +410,17 @@ export function createCatalogService({ db, config }) {
   async function removeSchoolLogo(actor, id) {
     if (actor.role !== "admin") throw forbiddenError();
     await withTransaction(db, async (client) => {
-      const { rows } = await client.query("SELECT id, slug, branch_slug FROM schools WHERE id = $1 FOR UPDATE", [id]);
+      const { rows } = await client.query(
+        "SELECT school_id FROM school_details WHERE school_id = $1 LIMIT 1 FOR UPDATE",
+        [id],
+      );
       if (!rows[0]) throw notFoundError();
-      const { slug, branch_slug: branchSlug } = rows[0];
-      const { rowCount } = await client.query("DELETE FROM school_logos WHERE school_id = $1", [id]);
+      const { rowCount } = await client.query(
+        `UPDATE school_details SET school_logo_data = NULL, school_logo_type = NULL, school_logo_updated_at = NULL, updated_at = clock_timestamp()
+          WHERE school_id = $1 AND school_logo_data IS NOT NULL`,
+        [id],
+      );
       if (rowCount) {
-        await client.query(
-          `UPDATE school_details SET school_logo_data = NULL, school_logo_type = NULL, school_logo_updated_at = NULL, updated_at = clock_timestamp()
-            WHERE school_key = $1 AND branch_key = $2`,
-          [slug, branchSlug ?? "main"],
-        );
         await recordAudit(client, actor, "school.logo_remove", "school", id, {});
       }
     });
@@ -393,7 +428,20 @@ export function createCatalogService({ db, config }) {
   }
 
   async function getSchool(id) {
-    const { rows } = await db.query(`SELECT s.*, ${LOGO_VERSION} FROM schools s WHERE s.id = $1`, [id]);
+    const { rows } = await db.query(
+      `SELECT school_id AS id,
+              MIN(school_name) AS name,
+              MIN(branch_name) AS branch,
+              MIN(school_key) AS slug,
+              MIN(branch_key) AS branch_slug,
+              'active'::text AS status,
+              NULL::timestamptz AS archived_at,
+              COUNT(*)::int AS trip_count,
+              MIN(created_at) AS created_at,
+              MAX(CASE WHEN school_logo_data IS NOT NULL THEN floor(extract(epoch FROM school_logo_updated_at) * 1000)::bigint END) AS logo_version
+         FROM school_details WHERE school_id = $1 GROUP BY school_id`,
+      [id],
+    );
     if (!rows[0]) throw notFoundError();
     return schoolRow(rows[0]);
   }
@@ -409,47 +457,44 @@ export function createCatalogService({ db, config }) {
   }
 
   // ------------------------------------------------------------ public pages
-  /** Per-IP limit: counts every lookup (valid or not) in the window, under a per-IP lock. */
-  async function guardLookup(ip) {
-    if (!ip) return; // no usable address (see README: trust proxy); nothing to limit on
+  /** Per-IP limit: counts every lookup (valid or not) in the window. In-memory sliding window per IP. */
+  const lookupWindows = new Map();
+  function guardLookup(ip) {
+    if (!ip) return;
     const { windowSeconds, max } = config.joinLookups;
-    await withTransaction(db, async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`joinlookup:${ip}`]);
-      const { rows } = await client.query(
-        `SELECT count(*)::int AS n, min(created_at) AS oldest FROM trip_link_lookups
-          WHERE request_ip = $1::inet AND created_at > clock_timestamp() - make_interval(secs => $2)`,
-        [ip, windowSeconds],
-      );
-      if (rows[0].n >= max) {
-        const wait = Math.max(1, Math.ceil((new Date(rows[0].oldest).getTime() + windowSeconds * 1000 - Date.now()) / 1000));
-        throw lookupRateLimitedError(wait);
-      }
-      await client.query("INSERT INTO trip_link_lookups (request_ip) VALUES ($1)", [ip]);
-      await client.query("DELETE FROM trip_link_lookups WHERE created_at < clock_timestamp() - interval '1 day'");
-    });
+    const now = Date.now();
+    const cutoff = now - windowSeconds * 1000;
+    const hits = (lookupWindows.get(ip) ?? []).filter((ts) => ts > cutoff);
+    if (hits.length >= max) {
+      const wait = Math.max(1, Math.ceil((hits[0] + windowSeconds * 1000 - now) / 1000));
+      throw lookupRateLimitedError(wait);
+    }
+    hits.push(now);
+    lookupWindows.set(ip, hits);
   }
 
   const validSlugs = (p) => p && [p.school, p.branch, p.trip].every((v) => typeof v === "string" && SLUG.test(v));
   const PUBLIC_SELECT = `
-    SELECT t.id AS trip_id, t.title, t.destination, t.academic_year, t.tour_type, t.template_key, t.status AS trip_status, t.public_registration,
-           ((t.opens_at IS NULL OR t.opens_at <= clock_timestamp())
-            AND (t.closes_at IS NULL OR t.closes_at > clock_timestamp())) AS in_window,
-           s.name AS school_name, s.branch AS school_branch, s.status AS school_status,
-           s.slug AS school_slug, s.branch_slug AS school_branch_slug, ${LOGO_VERSION},
-           pd.trip_id AS bound_trip_id
-      FROM schools s JOIN trips t ON t.school_id = s.id
-      LEFT JOIN portal_deployments pd ON pd.template_key = t.template_key
-     WHERE s.slug = $1 AND s.branch_slug = $2 AND t.slug = $3`;
+    SELECT sd.id AS trip_id, sd.trip_title AS title, sd.destination, sd.academic_year, sd.tour_type,
+           sd.template_key, sd.status AS trip_status, sd.public_registration,
+           ((sd.opens_at IS NULL OR sd.opens_at <= clock_timestamp())
+            AND (sd.closes_at IS NULL OR sd.closes_at > clock_timestamp())) AS in_window,
+           sd.school_name, sd.branch_name AS school_branch, 'active'::text AS school_status,
+           sd.school_key AS school_slug, sd.branch_key AS school_branch_slug,
+           floor(extract(epoch FROM sd.school_logo_updated_at) * 1000)::bigint AS logo_version,
+           sd.is_deployed
+      FROM school_details sd
+     WHERE sd.school_key = $1 AND sd.branch_key = $2 AND sd.trip_key = $3`;
   /**
    * A trip is visible on its public page only when its school is active, it is published (active or closed, not a draft
    * or archived) and staff have switched public registration ON. Everything else is the same "not available" answer.
    */
   /**
-   * Which trip each registration template is deployed for (portal_deployments). A template with a binding takes NEW
-   * registrations only for that trip; one without a binding behaves as before, unless PORTAL_BINDING_REQUIRED is on, when
-   * it takes none. Decided here, on the server, from the database: nothing the browser or the portal sends can change it.
+   * Which trip a portal template is deployed for (is_deployed = true in school_details). A deployed row takes NEW
+   * registrations only for that trip; without is_deployed the trip is accepted only if PORTAL_BINDING_REQUIRED is off.
+   * Decided here, on the server, from the database: nothing the browser or the portal sends can change it.
    */
-  const isBoundTrip = (r) => (r.bound_trip_id ? r.bound_trip_id === r.trip_id : !config.requireBinding);
+  const isBoundTrip = (r) => r.is_deployed || !config.requireBinding;
   const isPublished = (r) => r && r.school_status === "active" && r.public_registration && ["active", "closed"].includes(r.trip_status);
 
   /**
@@ -458,7 +503,7 @@ export function createCatalogService({ db, config }) {
    * server, from the database. Returns no ids. Rate limited per IP.
    */
   async function resolvePublicTrip(slugs, ip) {
-    await guardLookup(ip);
+    guardLookup(ip);
     if (!validSlugs(slugs)) throw publicTripNotFoundError();
     const { rows } = await db.query(PUBLIC_SELECT, [slugs.school, slugs.branch, slugs.trip]);
     const r = rows[0];
@@ -477,7 +522,7 @@ export function createCatalogService({ db, config }) {
    */
   async function resolvePublicTripForRegistration(client, slugs, { portal = null } = {}) {
     if (!validSlugs(slugs)) throw publicTripNotFoundError();
-    const { rows } = await client.query(`${PUBLIC_SELECT} FOR SHARE OF t`, [slugs.school, slugs.branch, slugs.trip]);
+    const { rows } = await client.query(`${PUBLIC_SELECT} FOR SHARE OF sd`, [slugs.school, slugs.branch, slugs.trip]);
     const r = rows[0];
     if (!isPublished(r)) throw publicTripNotFoundError();
     if (r.trip_status !== "active" || !r.in_window || !isBoundTrip(r)) throw tripNotOpenError();

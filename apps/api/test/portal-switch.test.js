@@ -24,7 +24,7 @@ let ops;
 let catalog;
 beforeEach(async () => {
   await resetTables(pool);
-  await pool.query("DELETE FROM portal_deployments");
+  await pool.query("UPDATE school_details SET is_deployed = false WHERE is_deployed = true");
   ops = createOps({ db: pool, env: HOSTS, user: "tester" });
   catalog = createCatalogService({ db: pool, config: { ...linkConfigFromEnv(HOSTS), requireBinding: true, joinLookups: { windowSeconds: 60, max: 1000 } } });
 });
@@ -56,12 +56,24 @@ async function schoolAIsLive() {
   await run("portal:bind", words(A));
   await run("trip:open", words(A));
   // a participant who registered for school A, with a submitted form
-  const t = (await pool.query("SELECT t.id FROM trips t WHERE t.slug = 'goa-2026'")).rows[0].id;
-  const reg = (await pool.query("INSERT INTO parent_registrations (first_name, last_name, school, role, phone, email_normalized, email_verified_at) VALUES ('P', 'Q', 'A School', 'student', '12345678', 'a-parent@example.test', now()) RETURNING id")).rows[0].id;
-  const enr = (await pool.query("INSERT INTO trip_enrolments (registration_id, trip_id) VALUES ($1, $2) RETURNING id", [reg, t])).rows[0].id;
-  await pool.query("INSERT INTO onboarding_forms (registration_id, tour_type, participant_role, status, data, progress_percent, submitted_at, enrolment_id) VALUES ($1, 'domestic', 'student', 'submitted', '{\"fullName\":\"Asha\"}', 100, now(), $2)", [reg, enr]);
+  const reg = (await pool.query(`INSERT INTO login_details (first_name, last_name, role, phone, email_normalized, email_verified_at) VALUES ('P', 'Q', 'parent', '12345678', 'a-parent@example.test', now()) RETURNING id`)).rows[0].id;
+  // Find the school_details row for the goa-2026 trip key to use canonical keys
+  const sd = (await pool.query("SELECT school_key, branch_key, trip_key, tour_type FROM school_details WHERE trip_key = 'goa-2026' LIMIT 1")).rows[0];
+  await pool.query(
+    `INSERT INTO onboarding_details (login_id, school_key, branch_key, trip_key, legacy_school_name, tour_type, participant_role, status, data, progress_percent, submitted_at)
+     VALUES ($1, $2, $3, $4, 'A School', $5, 'student', 'submitted', '{"fullName":"Asha"}', 100, now())`,
+    [reg, sd?.school_key ?? 'a-school', sd?.branch_key ?? 'main', sd?.trip_key ?? 'goa-2026', sd?.tour_type ?? 'domestic']
+  );
 }
-const records = async () => (await pool.query("SELECT (SELECT count(*)::int FROM parent_registrations) regs, (SELECT count(*)::int FROM trip_enrolments) enrolments, (SELECT count(*)::int FROM onboarding_forms) forms, (SELECT md5(string_agg(data::text, ',')) FROM onboarding_forms) data, (SELECT count(*)::int FROM trips) trips, (SELECT count(*)::int FROM schools) schools")).rows[0];
+const records = async () => (await pool.query(`
+  SELECT
+    (SELECT count(*)::int FROM login_details WHERE role = 'parent') regs,
+    (SELECT count(*)::int FROM onboarding_details) enrolments,
+    (SELECT count(*)::int FROM onboarding_details WHERE data IS NOT NULL) forms,
+    (SELECT md5(string_agg(data::text, ',')) FROM onboarding_details WHERE data IS NOT NULL) data,
+    (SELECT count(DISTINCT trip_key)::int FROM school_details) trips,
+    (SELECT count(DISTINCT (school_key, branch_key))::int FROM school_details) schools
+`)).rows[0];
 
 describe("switching a portal from school A to school B", () => {
   it("one trip at a time: bind moves the portal, open turns the new trip on, and at no moment do both accept", async () => {
@@ -103,7 +115,7 @@ describe("switching a portal from school A to school B", () => {
 
   it("deploying a website changes nothing on the server: no trip changes state until a command runs", async () => {
     await schoolAIsLive();
-    const state = async () => JSON.stringify((await pool.query("SELECT t.slug, t.status, t.public_registration, (pd.trip_id = t.id) AS bound FROM trips t LEFT JOIN portal_deployments pd ON pd.template_key = t.template_key ORDER BY t.slug")).rows);
+    const state = async () => JSON.stringify((await pool.query("SELECT sd.trip_key AS slug, sd.status, sd.public_registration, sd.is_deployed AS bound FROM school_details sd ORDER BY sd.trip_key")).rows);
     const first = await state();
     // (a deployment of either website is not an API call; nothing here can be triggered by one)
     assert.equal(await state(), first);
@@ -115,7 +127,7 @@ describe("switching a portal from school A to school B", () => {
     await run("trip:open", words(B));
     assert.equal(await publicPageOpen(A), "page not available", "A's public page is off");
     assert.equal(await accepts(A), false);
-    const kept = (await pool.query("SELECT f.status, f.data->>'fullName' AS name, t.slug, t.status AS trip_status FROM onboarding_forms f JOIN trip_enrolments e ON e.id = f.enrolment_id JOIN trips t ON t.id = e.trip_id")).rows;
+    const kept = (await pool.query("SELECT od.status, od.data->>'fullName' AS name, od.trip_key AS slug, sd.status AS trip_status FROM onboarding_details od JOIN school_details sd ON sd.trip_key = od.trip_key WHERE od.data IS NOT NULL")).rows;
     assert.deepEqual(kept, [{ status: "submitted", name: "Asha", slug: "goa-2026", trip_status: "closed" }]);
   });
 
@@ -125,7 +137,7 @@ describe("switching a portal from school A to school B", () => {
     assert.equal(await accepts(A), false);
     await run("trip:open", words(B));
     assert.equal(await accepts(B), false, "B is open but the portal is still bound to A");
-    assert.match((await pool.query("SELECT t.slug FROM portal_deployments d JOIN trips t ON t.id = d.trip_id")).rows[0].slug, /goa-2026/);
+    assert.match((await pool.query("SELECT trip_key AS slug FROM school_details WHERE is_deployed = true")).rows[0]?.slug ?? "", /goa-2026/);
   });
 
   it("going back is the same two commands: bind A again, open A", async () => {

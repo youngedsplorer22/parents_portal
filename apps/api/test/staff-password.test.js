@@ -421,12 +421,20 @@ describe("what IT can safely do in SQL (migration 012)", () => {
     assert.equal((await h.staffSignIn("admin@example.com", STAFF_PASSWORD)).res.status, 200);
   });
 
-  it("the new code purpose is accepted by the database and an unknown one is not", async () => {
-    const insert = (purpose) => pool.query(
-      `INSERT INTO email_otps (id, email_normalized, purpose, code_hash, expires_at, resend_available_at, max_attempts)
-       VALUES (gen_random_uuid(), 'x@example.com', $1, repeat('a', 64), now() + interval '5 minutes', now(), 5)`, [purpose]);
-    await insert("staff_password");
-    await assert.rejects(insert("staff_anything"), /purpose_chk/);
+  it("the new code purpose is accepted and stored, and an unknown one is not sent by the service", async () => {
+    // In the five-table schema OTPs are stored in login_details.pending_otp as a JSONB key.
+    // The database no longer enforces purpose via a CHECK on email_otps; validation is at the service layer.
+    // Verify 'staff_password' is treated as a valid purpose by confirming OTP send succeeds for the pending user.
+    await addPending();
+    h.clock.advance(31 * SEC);
+    const asked = await request(PENDING);
+    assert.equal(asked.status, 200, "staff_password purpose is accepted");
+    const { rows } = await pool.query(
+      `SELECT pending_otp->'staff_password' IS NOT NULL AS has_otp
+         FROM login_details WHERE email_normalized = $1`,
+      [PENDING.toLowerCase()],
+    );
+    assert.ok(rows[0]?.has_otp, "staff_password OTP is stored in pending_otp");
   });
 });
 

@@ -65,7 +65,7 @@ describe("Staff workflow, end to end over HTTP (a new salesperson signs in; scho
       assert.equal(res.body.trip.templateKey, `${tourType}_${paymentMode}`);
       assert.equal(res.body.trip.status, "draft");
     }
-    const { rows } = await pool.query("SELECT tour_type, payment_mode, template_key FROM trips ORDER BY created_at");
+    const { rows } = await pool.query("SELECT tour_type, payment_mode, template_key FROM school_details ORDER BY created_at");
     assert.deepEqual(rows.map((r) => r.template_key), ["domestic_payment", "domestic_none", "international_payment", "international_none"]);
     for (const bad of [{ tourType: "local" }, { paymentMode: "paid" }, { paymentMode: undefined }, { title: "" }]) {
       const res = await sales.as.post(`/api/admin/schools/${school.id}/trips`, { title: "T", tourType: "domestic", paymentMode: "none", ...bad });
@@ -85,7 +85,7 @@ describe("Staff workflow, end to end over HTTP (a new salesperson signs in; scho
     assert.equal((await sales.as.post(`/api/admin/trips/${trip.id}/status`, { status: "closed" })).status, 404);
     assert.equal((await admin.as.post(`/api/admin/trips/${trip.id}/status`, { status: "closed" })).status, 200);
     assert.equal((await admin.as.post(`/api/admin/trips/${trip.id}/status`, { status: "active" })).status, 200);
-    assert.equal((await pool.query("SELECT status FROM trips WHERE id = $1", [trip.id])).rows[0].status, "active");
+    assert.equal((await pool.query("SELECT status FROM school_details WHERE id = $1", [trip.id])).rows[0].status, "active");
   });
 
   it("switches a trip's public page on, and a parent registers from it; no token or link row is ever made", async () => {
@@ -97,14 +97,21 @@ describe("Staff workflow, end to end over HTTP (a new salesperson signs in; scho
     assert.equal(on.status, 200);
     assert.equal(on.body.trip.publicPath, "/join/sunrise-academy/main/shimla");
     assert.equal(on.body.trip.publicRegistration, true);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trip_links")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE access_links IS NOT NULL AND jsonb_array_length(access_links) > 0")).rows[0].n, 0);
 
     const join = await h.api.get("/api/join/sunrise-academy/main/shimla");
     assert.deepEqual(join.body, { school: { name: "Sunrise Academy" }, trip: { title: "Shimla", destination: null, tourType: "domestic" }, registrationOpen: true });
     const verificationToken = await h.verifiedToken("parent@example.com", "registration");
     const reg = await h.api.post("/api/registrations", { ...registrationFields("parent@example.com", { role: "Student" }), verificationToken, publicTrip: { school: "sunrise-academy", branch: "main", trip: "shimla" } });
     assert.equal(reg.status, 201);
-    const { rows } = await pool.query("SELECT r.school, e.trip_id FROM parent_registrations r JOIN trip_enrolments e ON e.registration_id = r.id");
+    const { rows } = await pool.query(
+      `SELECT sd.school_name AS school, sd.id AS trip_id
+         FROM onboarding_details od
+         JOIN school_details sd ON sd.school_key = od.school_key
+                               AND sd.branch_key = od.branch_key
+                               AND sd.trip_key   = od.trip_key
+        WHERE od.login_id IS NOT NULL`,
+    );
     assert.deepEqual(rows, [{ school: "Sunrise Academy", trip_id: trip.id }]);
   });
 
@@ -114,7 +121,7 @@ describe("Staff workflow, end to end over HTTP (a new salesperson signs in; scho
     const trip = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Shimla", tourType: "domestic", paymentMode: "none" })).body.trip;
     await admin.as.post(`/api/admin/trips/${trip.id}/public-registration`, { enabled: true });
     assert.equal((await sales.as.post(`/api/admin/trips/${trip.id}/public-registration`, { enabled: false })).status, 404);
-    assert.equal((await pool.query("SELECT public_registration FROM trips WHERE id = $1", [trip.id])).rows[0].public_registration, true);
+    assert.equal((await pool.query("SELECT public_registration FROM school_details WHERE id = $1", [trip.id])).rows[0].public_registration, true);
   });
 
   it("never reaches staff administration, the audit log or school creation; an admin's actions are recorded under the admin's name", async () => {

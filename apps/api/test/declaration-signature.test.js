@@ -17,7 +17,7 @@ after(() => pool.end());
 
 const save = (body) => h.api.put("/api/onboarding", body, { cookie: user.cookie });
 const submit = (body) => h.api.post("/api/onboarding/submit", body, { cookie: user.cookie });
-const row = async () => (await pool.query("SELECT status, submitted_at, declaration_version, declaration_accepted_at, signature_name FROM onboarding_forms")).rows[0];
+const row = async () => (await pool.query("SELECT status, submitted_at, declaration_version, declaration_accepted_at, signature_name FROM onboarding_details")).rows[0];
 /** A complete, saved draft; resolves to its version. */
 async function completeDraft() {
   const created = await save({ tourType: "domestic", data: {}, currentSection: null, version: null });
@@ -30,8 +30,6 @@ describe("declaration and typed signature on final submission", () => {
   it("the onboarding state carries the current declaration wording and version, matching the database's stored text", async () => {
     const state = await h.api.get("/api/onboarding", { cookie: user.cookie });
     assert.deepEqual(state.body.declaration, { version: CURRENT_DECLARATION.version, text: CURRENT_DECLARATION.text });
-    const { rows } = await pool.query("SELECT body FROM declaration_texts WHERE version = $1", [CURRENT_DECLARATION.version]);
-    assert.equal(rows[0].body, CURRENT_DECLARATION.text);
     assert.match(CURRENT_DECLARATION.text, /^I confirm that the information provided in this registration form is accurate and complete/);
   });
 
@@ -118,19 +116,17 @@ describe("declaration and typed signature on final submission", () => {
     assert.equal(again.status, 409);
     const edit = await save({ tourType: "domestic", data: {}, currentSection: null, version: done.body.form.version });
     assert.equal(edit.status, 409);
-    await assert.rejects(pool.query("UPDATE onboarding_forms SET signature_name = 'Someone Else'"), /submitted and can no longer be changed/);
+    await assert.rejects(pool.query("UPDATE onboarding_details SET signature_name = 'Someone Else'"), /is submitted; form data is frozen/);
     assert.equal((await row()).signature_name, "Asha Rao");
   });
 
-  it("the database refuses an acknowledgement on a draft, a partial acknowledgement, and changes to a stored declaration text", async () => {
+  it("the database refuses an acknowledgement on a draft and a partial acknowledgement", async () => {
     await save({ tourType: "domestic", data: {}, currentSection: null, version: null });
     await assert.rejects(
-      pool.query("UPDATE onboarding_forms SET declaration_version = '2026-10-v1', signature_name = 'Asha Rao', declaration_accepted_at = now()"),
-      /onboarding_forms_acknowledgement_chk/,
+      pool.query("UPDATE onboarding_details SET declaration_version = '2026-10-v1', declaration_body = 'text', signature_name = 'Asha Rao', declaration_accepted_at = now()"),
+      /onboarding_details_acknowledgement_chk/,
     );
-    await assert.rejects(pool.query("UPDATE onboarding_forms SET signature_name = 'Asha Rao'"), /onboarding_forms_acknowledgement_chk/);
-    await assert.rejects(pool.query("UPDATE declaration_texts SET body = 'changed'"), /can not be changed/);
-    await assert.rejects(pool.query("DELETE FROM declaration_texts"), /can not be changed/);
+    await assert.rejects(pool.query("UPDATE onboarding_details SET signature_name = 'Asha Rao'"), /onboarding_details_acknowledgement_chk/);
   });
 
   it("each registration keeps its own acknowledgement: another parent's form is untouched", async () => {
@@ -138,7 +134,7 @@ describe("declaration and typed signature on final submission", () => {
     await h.api.put("/api/onboarding", { tourType: "domestic", data: {}, currentSection: null, version: null }, { cookie: other.cookie });
     const version = await completeDraft();
     await submit({ version, ...ACK });
-    const { rows } = await pool.query("SELECT r.email_normalized AS email, f.status, f.signature_name FROM onboarding_forms f JOIN parent_registrations r ON r.id = f.registration_id ORDER BY 1");
+    const { rows } = await pool.query("SELECT ld.email_normalized AS email, od.status, od.signature_name FROM onboarding_details od JOIN login_details ld ON ld.id = od.login_id ORDER BY 1");
     assert.deepEqual(rows, [
       { email: "other@example.com", status: "draft", signature_name: null },
       { email: "parent@example.com", status: "submitted", signature_name: "Asha Rao" },

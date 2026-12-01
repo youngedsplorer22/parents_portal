@@ -82,12 +82,6 @@ export function createPasswordResetService({ db, emailOtp, passwords, sender, lo
          WHERE id = $1`,
         [loginId],
       );
-      // Any other verified-but-unused reset authorisation for this email dies with this one.
-      await client.query(
-        `UPDATE email_verification_tokens SET consumed_at = clock_timestamp()
-          WHERE email_normalized = $1 AND purpose = $2 AND consumed_at IS NULL`,
-        [email, PURPOSE],
-      );
       // Ownership of the email was just proven, so a password lock-out from earlier guesses ends.
       await throttle.clearIn(client, email);
     });

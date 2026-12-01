@@ -80,7 +80,7 @@ export function createOtpService({
       if (byIp.count >= config.maxSendsPerIpPerHour) throw rateLimitedError(retryAfter(byIp.oldest, now));
     }
 
-    if (previous) await repo.invalidate(client, previous.id, now);
+    if (previous) await repo.invalidate(client, email, purpose, now);
     await repo.purgeCreatedBefore(client, new Date(now.getTime() - RETENTION_MS));
 
     const id = randomUUID();
@@ -107,7 +107,7 @@ export function createOtpService({
     } catch (err) {
       // Warn immediately (before the async invalidation) so Railway logs capture this even if the DB call is slow.
       logger.warn?.("[email-otp] background delivery failed; code voided. Check SMTP settings and Railway logs for the error code.");
-      await repo.invalidate(db, issued.id, await currentTime(db)).catch(() => {});
+      await repo.invalidate(db, email, purpose, await currentTime(db)).catch(() => {});
       throw new AppError(502, "DELIVERY_FAILED", "We could not deliver the code. Please try again.");
     }
   }
@@ -185,19 +185,17 @@ export function createOtpService({
       const params = { otpId: row.id, email, purpose, code };
       if (!crypto.verifyCode(config.hmacSecret, row.code_hash, params)) {
         // Committed (not rolled back) so the failed attempt always counts.
-        const attempts = await repo.incrementAttempts(client, row.id);
+        const attempts = await repo.incrementAttempts(client, email, purpose);
         const remaining = row.max_attempts - attempts;
         return { fail: remaining > 0 ? invalidCodeError(remaining) : tooManyAttemptsError() };
       }
 
-      await repo.markVerified(client, row.id, now);
+      await repo.markVerified(client, email, purpose, now);
       const token = generateToken();
-      await repo.insertToken(client, {
-        otpId: row.id,
+      await repo.setVerificationToken(client, {
         email,
         purpose,
         tokenHash: crypto.hashToken(config.hmacSecret, { token, email, purpose }),
-        createdAt: now,
         expiresAt: new Date(now.getTime() + config.verificationTokenTtlSeconds * MS),
       });
       return { token };

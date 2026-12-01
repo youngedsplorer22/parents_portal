@@ -11,6 +11,14 @@ import { invalidFixError, notFoundError, notSharingError, notTeamLeadError, notT
  *
  * Every rule is checked here against the signed-in identity (req.auth / req.staff). The browser only ever names one of
  * ITS OWN enrolments; the trip, the role and the permission are looked up from that. Only the latest position is kept.
+ *
+ * Live location state is stored in school_details.live_location JSONB:
+ *   {tracker_login_id, assigned_at, assigned_by_login_id, status, sharing_session_id,
+ *    started_at, stopped_at, stop_reason, latitude, longitude, accuracy_m,
+ *    captured_at, received_at, updated_at}
+ *
+ * Sessions are stored in login_details.sessions JSONB. The sharing_session_id references
+ * a session object's `id` field within sessions. Validity is checked inline.
  */
 export const DEFAULT_LIVE_LOCATION_POLICY = Object.freeze({
   updateIntervalSeconds: 300, // the team lead's phone sends a position this often; parents' pages refresh this often
@@ -21,7 +29,7 @@ export const DEFAULT_LIVE_LOCATION_POLICY = Object.freeze({
   retentionSeconds: 86400, // sharing with no update for this long is ended and its position wiped (housekeeping)
 });
 
-const TEAM_LEADER_ROLE = "Team Leader";
+const TEAM_LEADER_ROLE = "team_leader";
 const seconds = (a, b) => (a.getTime() - b.getTime()) / 1000;
 
 export function createLiveLocationService({ db, catalog, policy: overrides = {} }) {
@@ -29,50 +37,65 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
   const nowFrom = async (q) => (await q.query("SELECT clock_timestamp() AS now")).rows[0].now;
 
   /**
-   * What a reader may know right now, from the joined row. A position is only ever returned while sharing is genuinely
-   * on: the trip is active, the sharing sign-in is still valid, and the position isn't past the retention limit.
+   * What a reader may know right now. A position is only returned while sharing is genuinely on:
+   * the trip is active, the sharing sign-in is still valid, and the position isn't past the retention limit.
    */
   function stateOf(r, now) {
     if (r.trip_status !== "active") return { state: "ended", location: null };
-    if (r.status !== "sharing") return { state: r.stopped_at ? "stopped" : "not_started", location: null };
-    const sessionValid = r.session_revoked_at === null && r.session_expires_at !== null && r.session_expires_at > now;
+    const ll = r.live_location;
+    if (!ll || ll.status !== "sharing") return { state: ll?.stopped_at ? "stopped" : "not_started", location: null };
+    // Check sharing session validity via sessions JSONB
+    const session = (r.sessions ?? []).find((s) => s.id === ll.sharing_session_id);
+    const sessionValid = session && !session.revoke_reason && session.expires_at && new Date(session.expires_at) > now;
     if (!sessionValid) return { state: "stopped", location: null };
-    const lastActivity = r.received_at ?? r.started_at;
+    const lastActivity = ll.received_at ? new Date(ll.received_at) : new Date(ll.started_at);
     if (seconds(now, lastActivity) > policy.retentionSeconds) return { state: "stopped", location: null };
-    if (r.latitude === null) return { state: "waiting", location: null };
+    if (ll.latitude === null || ll.latitude === undefined) return { state: "waiting", location: null };
     const location = {
-      latitude: r.latitude,
-      longitude: r.longitude,
-      accuracyM: r.accuracy_m === null ? null : Math.round(r.accuracy_m),
-      capturedAt: r.captured_at,
-      receivedAt: r.received_at,
+      latitude: ll.latitude,
+      longitude: ll.longitude,
+      accuracyM: ll.accuracy_m === null || ll.accuracy_m === undefined ? null : Math.round(ll.accuracy_m),
+      capturedAt: ll.captured_at,
+      receivedAt: ll.received_at,
     };
-    return { state: seconds(now, r.captured_at) > policy.staleAfterSeconds ? "stale" : "live", location };
+    return { state: seconds(now, new Date(ll.captured_at)) > policy.staleAfterSeconds ? "stale" : "live", location };
   }
 
-  const JOINED = `
-      LEFT JOIN trip_live_locations l ON l.trip_id = t.id
-      LEFT JOIN auth_sessions a ON a.id = l.sharing_session_id`;
-  const LIVE_COLUMNS = `
-      t.id AS trip_id, t.title, t.destination, t.status AS trip_status, s.name AS school, s.branch,
-      l.tracker_enrolment_id, l.status, l.sharing_session_id, l.started_at, l.stopped_at, l.latitude, l.longitude,
-      l.accuracy_m, l.captured_at, l.received_at, a.revoked_at AS session_revoked_at, a.expires_at AS session_expires_at`;
-
-  /** The caller's OWN enrolment and its trip's live location; anyone else's enrolment is "not found". */
+  /**
+   * The caller's OWN enrolment row and the trip's live location. Anyone else's enrolment gives not-found.
+   * Returns: { enrolment_id, participant_role, trip_id, trip_status, trip_title, destination, school, branch, live_location, sessions }
+   */
   async function loadForParent(q, auth, enrolmentId, { lock = false } = {}) {
     const { rows } = await q.query(
-      `SELECT e.id AS enrolment_id, r.role, ${LIVE_COLUMNS}
-         FROM trip_enrolments e
-         JOIN parent_registrations r ON r.id = e.registration_id
-         JOIN trips t ON t.id = e.trip_id
-         JOIN schools s ON s.id = t.school_id
-         ${JOINED}
-        WHERE e.id = $1 AND e.registration_id = $2
-        ${lock ? "FOR UPDATE OF e" : ""}`,
+      `SELECT od.id AS enrolment_id, od.participant_role,
+              sd.id AS trip_id, sd.status AS trip_status, sd.trip_title AS title, sd.destination,
+              sd.school_name AS school, sd.branch_name AS branch,
+              sd.live_location,
+              ld.sessions
+         FROM onboarding_details od
+         JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
+         JOIN login_details ld ON ld.id = (sd.live_location->>'tracker_login_id')::uuid
+        WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL
+        ${lock ? "FOR UPDATE OF od" : ""}`,
       [enrolmentId, auth.registrationId],
     );
-    if (!rows[0]) throw notFoundError();
-    return rows[0];
+    // If live_location has no tracker, we still need to load (state = not_started)
+    if (!rows[0]) {
+      const { rows: noTracker } = await q.query(
+        `SELECT od.id AS enrolment_id, od.participant_role,
+                sd.id AS trip_id, sd.status AS trip_status, sd.trip_title AS title, sd.destination,
+                sd.school_name AS school, sd.branch_name AS branch,
+                sd.live_location, NULL::jsonb AS sessions
+           FROM onboarding_details od
+           JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
+          WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL
+          ${lock ? "FOR UPDATE OF od" : ""}`,
+        [enrolmentId, auth.registrationId],
+      );
+      if (!noTracker[0]) throw notFoundError();
+      return { ...noTracker[0], sessions: [] };
+    }
+    return { ...rows[0], sessions: rows[0].sessions ?? [] };
   }
 
   const tripBody = (r) => ({ title: r.title, destination: r.destination, school: r.school, branch: r.branch, status: r.trip_status });
@@ -82,17 +105,18 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
     const r = await loadForParent(db, auth, enrolmentId);
     const now = await nowFrom(db);
     const { state, location } = stateOf(r, now);
-    const isTeamLead = r.tracker_enrolment_id === r.enrolment_id;
+    const ll = r.live_location;
+    const trackerLoginId = ll?.tracker_login_id ?? null;
+    const isTeamLead = trackerLoginId !== null && trackerLoginId === String(auth.registrationId);
     return {
       trip: tripBody(r),
       state,
       location,
-      sharingSince: ["live", "stale", "waiting"].includes(state) ? r.started_at : null,
+      sharingSince: ["live", "stale", "waiting"].includes(state) ? ll?.started_at : null,
       teamLead: isTeamLead
         ? {
             canShare: r.trip_status === "active",
-            // sharing from THIS sign-in (another device of the same person would have its own)
-            sharingHere: r.status === "sharing" && r.sharing_session_id === auth.sessionId && ["live", "stale", "waiting"].includes(state),
+            sharingHere: ll?.status === "sharing" && ll?.sharing_session_id === auth.sessionId && ["live", "stale", "waiting"].includes(state),
           }
         : null,
       policy: { updateIntervalSeconds: policy.updateIntervalSeconds, staleAfterSeconds: policy.staleAfterSeconds },
@@ -103,10 +127,14 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
   /** The row for the team lead's own trip, locked; refuses anyone who isn't the chosen team lead of an active trip. */
   async function lockAsTeamLead(q, auth, enrolmentId) {
     const r = await loadForParent(q, auth, enrolmentId);
-    if (r.tracker_enrolment_id !== r.enrolment_id) throw notTeamLeadError();
-    await q.query("SELECT 1 FROM trip_live_locations WHERE trip_id = $1 FOR UPDATE", [r.trip_id]);
-    const fresh = await loadForParent(q, auth, enrolmentId); // re-read after taking the lock
-    if (fresh.tracker_enrolment_id !== fresh.enrolment_id) throw notTeamLeadError();
+    const ll = r.live_location;
+    const trackerLoginId = ll?.tracker_login_id ?? null;
+    if (trackerLoginId === null || trackerLoginId !== String(auth.registrationId)) throw notTeamLeadError();
+    // Lock the school_details row
+    await q.query("SELECT 1 FROM school_details WHERE id = $1 FOR UPDATE", [r.trip_id]);
+    const fresh = await loadForParent(q, auth, enrolmentId);
+    const freshLl = fresh.live_location;
+    if ((freshLl?.tracker_login_id ?? null) !== String(auth.registrationId)) throw notTeamLeadError();
     if (fresh.trip_status !== "active") throw tripNotActiveError();
     return fresh;
   }
@@ -115,14 +143,18 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
   async function start(auth, enrolmentId) {
     await withTransaction(db, async (q) => {
       const r = await lockAsTeamLead(q, auth, enrolmentId);
-      const alreadyHere = r.status === "sharing" && r.sharing_session_id === auth.sessionId;
+      const ll = r.live_location;
+      const alreadyHere = ll?.status === "sharing" && ll?.sharing_session_id === auth.sessionId;
       if (alreadyHere) return;
       await q.query(
-        `UPDATE trip_live_locations
-            SET status = 'sharing', sharing_session_id = $2, started_at = clock_timestamp(), stopped_at = NULL, stop_reason = NULL,
-                latitude = NULL, longitude = NULL, accuracy_m = NULL, captured_at = NULL, received_at = NULL,
+        `UPDATE school_details
+            SET live_location = COALESCE(live_location, '{}'::jsonb) ||
+                  jsonb_build_object('status', 'sharing', 'sharing_session_id', $2,
+                                     'started_at', clock_timestamp(), 'stopped_at', NULL, 'stop_reason', NULL,
+                                     'latitude', NULL, 'longitude', NULL, 'accuracy_m', NULL,
+                                     'captured_at', NULL, 'received_at', NULL, 'updated_at', clock_timestamp()),
                 updated_at = clock_timestamp()
-          WHERE trip_id = $1`,
+          WHERE id = $1`,
         [r.trip_id, auth.sessionId],
       );
     });
@@ -135,39 +167,47 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
     await withTransaction(db, async (q) => {
       const r = await lockAsTeamLead(q, auth, enrolmentId);
       const now = await nowFrom(q);
-      if (r.status !== "sharing" || r.sharing_session_id !== auth.sessionId) throw notSharingError();
+      const ll = r.live_location;
+      if (ll?.status !== "sharing" || ll?.sharing_session_id !== auth.sessionId) throw notSharingError();
       if (stateOf(r, now).state === "stopped") throw notSharingError();
       const captured = new Date(capturedAt);
       if (seconds(captured, now) > policy.maxFutureSkewSeconds) throw invalidFixError("The location's time is in the future. Check the phone's date and time.");
       if (seconds(now, captured) > policy.maxFixAgeSeconds) throw invalidFixError("That location is too old to share.");
-      if (r.captured_at && captured < r.captured_at) throw invalidFixError("A newer location has already been shared.");
-      if (r.received_at && seconds(now, r.received_at) < policy.minUpdateGapSeconds) {
-        throw tooFrequentError(Math.ceil(policy.minUpdateGapSeconds - seconds(now, r.received_at)));
+      if (ll.captured_at && captured < new Date(ll.captured_at)) throw invalidFixError("A newer location has already been shared.");
+      if (ll.received_at && seconds(now, new Date(ll.received_at)) < policy.minUpdateGapSeconds) {
+        throw tooFrequentError(Math.ceil(policy.minUpdateGapSeconds - seconds(now, new Date(ll.received_at))));
       }
       await q.query(
-        `UPDATE trip_live_locations
-            SET latitude = $2, longitude = $3, accuracy_m = $4, captured_at = $5, received_at = clock_timestamp(),
+        `UPDATE school_details
+            SET live_location = live_location ||
+                  jsonb_build_object('latitude', $2, 'longitude', $3, 'accuracy_m', $4,
+                                     'captured_at', $5, 'received_at', clock_timestamp(), 'updated_at', clock_timestamp()),
                 updated_at = clock_timestamp()
-          WHERE trip_id = $1`,
+          WHERE id = $1`,
         [r.trip_id, latitude, longitude, accuracy, captured],
       );
     });
     return view(auth, enrolmentId);
   }
 
-  const STOP = `
-      UPDATE trip_live_locations
-         SET status = 'off', stop_reason = $2, stopped_at = clock_timestamp(), sharing_session_id = NULL,
-             latitude = NULL, longitude = NULL, accuracy_m = NULL, captured_at = NULL, received_at = NULL,
-             updated_at = clock_timestamp()
-       WHERE trip_id = $1 AND status = 'sharing'`;
-
   /** Stop Live Location (the team lead). The position is wiped at once. Stopping twice is harmless. */
   async function stop(auth, enrolmentId) {
     await withTransaction(db, async (q) => {
       const r = await loadForParent(q, auth, enrolmentId);
-      if (r.tracker_enrolment_id !== r.enrolment_id) throw notTeamLeadError();
-      await q.query(STOP, [r.trip_id, "team_lead_stopped"]);
+      const ll = r.live_location;
+      const trackerLoginId = ll?.tracker_login_id ?? null;
+      if (trackerLoginId === null || trackerLoginId !== String(auth.registrationId)) throw notTeamLeadError();
+      await q.query(
+        `UPDATE school_details
+            SET live_location = live_location ||
+                  jsonb_build_object('status', 'off', 'stop_reason', 'team_lead_stopped',
+                                     'stopped_at', clock_timestamp(), 'sharing_session_id', NULL,
+                                     'latitude', NULL, 'longitude', NULL, 'accuracy_m', NULL,
+                                     'captured_at', NULL, 'received_at', NULL, 'updated_at', clock_timestamp()),
+                updated_at = clock_timestamp()
+          WHERE id = $1 AND live_location->>'status' = 'sharing'`,
+        [r.trip_id],
+      );
     });
     return view(auth, enrolmentId);
   }
@@ -178,14 +218,15 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
    */
   async function assignedTrips(auth) {
     const { rows } = await db.query(
-      `SELECT e.id FROM trip_live_locations l
-         JOIN trip_enrolments e ON e.id = l.tracker_enrolment_id AND e.trip_id = l.trip_id
-         JOIN trips t ON t.id = l.trip_id
-        WHERE e.registration_id = $1
-        ORDER BY (t.status = 'active') DESC, t.created_at DESC`,
+      `SELECT od.id AS enrolment_id
+         FROM onboarding_details od
+         JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
+        WHERE od.login_id = $1 AND od.school_key IS NOT NULL
+          AND sd.live_location->>'tracker_login_id' = $1::text
+        ORDER BY (sd.status = 'active') DESC, od.registered_at DESC`,
       [auth.registrationId],
     );
-    return Promise.all(rows.map(async (r) => ({ enrolmentId: r.id, ...(await view(auth, r.id)) })));
+    return Promise.all(rows.map(async (r) => ({ enrolmentId: r.enrolment_id, ...(await view(auth, r.enrolment_id)) })));
   }
 
   // ------------------------------------------------------------------ staff
@@ -194,27 +235,37 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
   async function staffView(actor, tripId) {
     await catalog.getTrip(tripId, actor); // not found unless this person manages the trip
     const { rows } = await db.query(
-      `SELECT ${LIVE_COLUMNS}
-         FROM trips t JOIN schools s ON s.id = t.school_id ${JOINED}
-        WHERE t.id = $1`,
+      `SELECT sd.id AS trip_id, sd.trip_title AS title, sd.destination, sd.status AS trip_status,
+              sd.school_name AS school, sd.branch_name AS branch, sd.live_location,
+              CASE WHEN sd.live_location->>'tracker_login_id' IS NOT NULL
+                   THEN (SELECT ld.sessions FROM login_details ld WHERE ld.id = (sd.live_location->>'tracker_login_id')::uuid)
+                   ELSE NULL
+              END AS sessions
+         FROM school_details sd WHERE sd.id = $1`,
       [tripId],
     );
     const r = rows[0];
+    if (!r) throw notFoundError();
     const { rows: candidates } = await db.query(
-      `SELECT e.id, r.first_name, r.last_name, r.email_normalized
-         FROM trip_enrolments e JOIN parent_registrations r ON r.id = e.registration_id
-        WHERE e.trip_id = $1 AND r.role = $2
-        ORDER BY e.created_at`,
+      `SELECT od.id AS enrolment_id, ld.first_name, ld.last_name, ld.email_normalized
+         FROM onboarding_details od
+         JOIN login_details ld ON ld.id = od.login_id
+        WHERE od.school_key = (SELECT school_key FROM school_details WHERE id = $1)
+          AND od.branch_key = (SELECT branch_key FROM school_details WHERE id = $1)
+          AND od.trip_key   = (SELECT trip_key   FROM school_details WHERE id = $1)
+          AND od.participant_role = $2
+        ORDER BY od.registered_at`,
       [tripId, TEAM_LEADER_ROLE],
     );
     const now = await nowFrom(db);
-    const { state, location } = stateOf(r, now);
+    const { state, location } = stateOf({ ...r, sessions: r.sessions ?? [] }, now);
+    const ll = r.live_location;
     return {
       state,
       location,
-      sharingSince: ["live", "stale", "waiting"].includes(state) ? r.started_at : null,
-      teamLeadEnrolmentId: r.tracker_enrolment_id ?? null,
-      candidates: candidates.map((c) => ({ enrolmentId: c.id, name: `${c.first_name} ${c.last_name}`.trim(), email: c.email_normalized })),
+      sharingSince: ["live", "stale", "waiting"].includes(state) ? ll?.started_at : null,
+      teamLeadEnrolmentId: ll?.tracker_enrolment_id ?? null,
+      candidates: candidates.map((c) => ({ enrolmentId: c.enrolment_id, name: `${c.first_name} ${c.last_name}`.trim(), email: c.email_normalized })),
       policy: { updateIntervalSeconds: policy.updateIntervalSeconds, staleAfterSeconds: policy.staleAfterSeconds },
       serverTime: now,
     };
@@ -224,22 +275,42 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
   async function assignTeamLead(actor, tripId, enrolmentId) {
     await catalog.getTrip(tripId, actor);
     await withTransaction(db, async (q) => {
+      let trackerLoginId = null;
       if (enrolmentId) {
         const { rows } = await q.query(
-          `SELECT 1 FROM trip_enrolments e JOIN parent_registrations r ON r.id = e.registration_id
-            WHERE e.id = $1 AND e.trip_id = $2 AND r.role = $3`,
+          `SELECT od.login_id FROM onboarding_details od
+            WHERE od.id = $1
+              AND od.school_key = (SELECT school_key FROM school_details WHERE id = $2)
+              AND od.branch_key = (SELECT branch_key FROM school_details WHERE id = $2)
+              AND od.trip_key   = (SELECT trip_key   FROM school_details WHERE id = $2)
+              AND od.participant_role = $3`,
           [enrolmentId, tripId, TEAM_LEADER_ROLE],
         );
         if (!rows[0]) throw notTeamLeaderEnrolmentError();
+        trackerLoginId = rows[0].login_id;
       }
-      await q.query("INSERT INTO trip_live_locations (trip_id) VALUES ($1) ON CONFLICT (trip_id) DO NOTHING", [tripId]);
-      const { rows } = await q.query("SELECT tracker_enrolment_id FROM trip_live_locations WHERE trip_id = $1 FOR UPDATE", [tripId]);
-      if ((rows[0].tracker_enrolment_id ?? null) === (enrolmentId ?? null)) return;
-      await q.query(STOP, [tripId, "team_lead_changed"]);
+      // Lock and check current state
+      await q.query("SELECT 1 FROM school_details WHERE id = $1 FOR UPDATE", [tripId]);
+      const { rows: cur } = await q.query("SELECT live_location FROM school_details WHERE id = $1", [tripId]);
+      const currentTrackerId = cur[0]?.live_location?.tracker_login_id ?? null;
+      if (currentTrackerId === (trackerLoginId ? String(trackerLoginId) : null)) return;
+      // End any sharing in progress
       await q.query(
-        `UPDATE trip_live_locations SET tracker_enrolment_id = $2, assigned_by = $3, assigned_at = clock_timestamp(), updated_at = clock_timestamp()
-          WHERE trip_id = $1`,
-        [tripId, enrolmentId ?? null, actor.id ?? null],
+        `UPDATE school_details
+            SET live_location = COALESCE(live_location, '{}'::jsonb) ||
+                  CASE WHEN live_location->>'status' = 'sharing'
+                       THEN jsonb_build_object('status', 'off', 'stop_reason', 'team_lead_changed',
+                                               'stopped_at', clock_timestamp(), 'sharing_session_id', NULL,
+                                               'latitude', NULL, 'longitude', NULL, 'accuracy_m', NULL,
+                                               'captured_at', NULL, 'received_at', NULL)
+                       ELSE '{}'::jsonb
+                  END ||
+                  jsonb_build_object('tracker_login_id', $2::text, 'tracker_enrolment_id', $3::text,
+                                     'assigned_by_login_id', $4::text, 'assigned_at', clock_timestamp(),
+                                     'updated_at', clock_timestamp()),
+                updated_at = clock_timestamp()
+          WHERE id = $1`,
+        [tripId, trackerLoginId ? String(trackerLoginId) : null, enrolmentId ?? null, actor.id ? String(actor.id) : null],
       );
       await recordAudit(q, actor, "trip.team_lead_assign", "trip", tripId, { enrolmentId: enrolmentId ?? null });
     });
@@ -248,18 +319,31 @@ export function createLiveLocationService({ db, catalog, policy: overrides = {} 
 
   /**
    * Housekeeping (hourly): ends sharing that has had no update for the retention period, or whose sign-in has ended,
-   * and wipes its position. Readers already treat those as stopped; this makes sure the coordinates are gone too.
+   * and wipes its position.
    */
   async function purgeExpired() {
     return db.query(
-      `UPDATE trip_live_locations l
-          SET status = 'off', stop_reason = 'expired', stopped_at = clock_timestamp(), sharing_session_id = NULL,
-              latitude = NULL, longitude = NULL, accuracy_m = NULL, captured_at = NULL, received_at = NULL,
+      `UPDATE school_details
+          SET live_location = live_location ||
+                jsonb_build_object('status', 'off', 'stop_reason', 'expired',
+                                   'stopped_at', clock_timestamp(), 'sharing_session_id', NULL,
+                                   'latitude', NULL, 'longitude', NULL, 'accuracy_m', NULL,
+                                   'captured_at', NULL, 'received_at', NULL, 'updated_at', clock_timestamp()),
               updated_at = clock_timestamp()
-        WHERE l.status = 'sharing'
-          AND (COALESCE(l.received_at, l.started_at) < clock_timestamp() - make_interval(secs => $1)
-               OR NOT EXISTS (SELECT 1 FROM auth_sessions a
-                               WHERE a.id = l.sharing_session_id AND a.revoked_at IS NULL AND a.expires_at > clock_timestamp()))`,
+        WHERE live_location->>'status' = 'sharing'
+          AND (
+            GREATEST(
+              (live_location->>'received_at')::timestamptz,
+              (live_location->>'started_at')::timestamptz
+            ) < clock_timestamp() - make_interval(secs => $1)
+            OR NOT EXISTS (
+              SELECT 1 FROM login_details ld, jsonb_array_elements(ld.sessions) s
+               WHERE ld.id = (live_location->>'tracker_login_id')::uuid
+                 AND s->>'id' = live_location->>'sharing_session_id'
+                 AND s->>'revoke_reason' IS NULL
+                 AND (s->>'expires_at')::timestamptz > clock_timestamp()
+            )
+          )`,
       [policy.retentionSeconds],
     );
   }

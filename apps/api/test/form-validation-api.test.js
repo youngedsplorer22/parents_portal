@@ -19,7 +19,7 @@ after(() => pool.end());
 
 const save = (body) => h.api.put("/api/onboarding", body, { cookie: user.cookie });
 const create = (data = {}, tourType = "domestic") => save({ tourType, data, currentSection: null, version: null });
-const stored = async () => (await pool.query("SELECT data FROM onboarding_forms")).rows[0].data;
+const stored = async () => (await pool.query("SELECT data FROM onboarding_details")).rows[0].data;
 
 describe("age is calculated by the server from the date of birth", () => {
   it("a client can't send an age: it isn't an answer on the form any more", async () => {
@@ -50,7 +50,7 @@ describe("age is calculated by the server from the date of birth", () => {
 
   it("a draft saved before this change, with a typed age, still loads and saves; the server's age replaces the typed one", async () => {
     const res = await create({ dateOfBirth: "2016-05-04" });
-    await pool.query("UPDATE onboarding_forms SET data = data || '{\"age\": \"42\"}'::jsonb");
+    await pool.query("UPDATE onboarding_details SET data = data || '{\"age\": \"42\"}'::jsonb");
     const loaded = await h.api.get("/api/onboarding", { cookie: user.cookie });
     assert.equal(loaded.status, 200);
     const again = await save({ tourType: "domestic", data: { dateOfBirth: "2016-05-04", fullName: "Asha Rao" }, currentSection: null, version: loaded.body.form.version });
@@ -73,7 +73,7 @@ describe("names and phone numbers are checked on the server at submission, whate
     assert.equal(res.status, 422);
     assert.equal(errorFor(res, "fullName"), "Full name can't contain numbers.");
     assert.equal(errorFor(res, "nomineeName"), "Nominee name can't contain numbers.");
-    assert.equal((await pool.query("SELECT status FROM onboarding_forms")).rows[0].status, "draft");
+    assert.equal((await pool.query("SELECT status FROM onboarding_details")).rows[0].status, "draft");
   });
 
   it("international names are accepted", async () => {
@@ -96,7 +96,7 @@ describe("names and phone numbers are checked on the server at submission, whate
       const res = await submitWith({ phone });
       assert.equal(res.status, 422, phone);
       assert.match(errorFor(res, "phone"), message, phone);
-      assert.equal((await pool.query("SELECT status FROM onboarding_forms")).rows[0].status, "draft", "not submitted");
+      assert.equal((await pool.query("SELECT status FROM onboarding_details")).rows[0].status, "draft", "not submitted");
       assert.equal((await stored()).phone, phone, "the draft keeps exactly what was typed (never shortened)");
     }
     await resetTables(pool);
@@ -136,7 +136,7 @@ describe("account registration uses the same name and phone rules", () => {
     // A huge value never reaches validation at all: the request body itself is refused as too large.
     const huge = await h.api.post("/api/registrations", { ...registrationFields("new@example.com"), verificationToken, phone: "9".repeat(5000) });
     assert.equal(huge.status, 413);
-    assert.equal((await pool.query("SELECT count(*)::int n FROM parent_registrations WHERE email_normalized = 'new@example.com'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE email_normalized = 'new@example.com'")).rows[0].n, 0);
   });
 
   it("the phone error names the problem (so the form can show it under the field)", async () => {
@@ -147,7 +147,7 @@ describe("account registration uses the same name and phone rules", () => {
   it("accepts an international name and exactly 10 digits, stored exactly as entered", async () => {
     const res = await register({ firstName: "Zoë", lastName: "D’Souza", phone: " 9876543210 " });
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.equal((await pool.query("SELECT phone FROM parent_registrations WHERE email_normalized = 'new@example.com'")).rows[0].phone, "9876543210");
+    assert.equal((await pool.query("SELECT phone FROM login_details WHERE email_normalized = 'new@example.com'")).rows[0].phone, "9876543210");
   });
 
   it("every 10-digit number the rule accepts can really register (the database's own check never refuses one)", async () => {
@@ -157,13 +157,13 @@ describe("account registration uses the same name and phone rules", () => {
       const verificationToken = await h.verifiedToken(email, "registration");
       const res = await h.api.post("/api/registrations", { ...registrationFields(email), phone, verificationToken });
       assert.equal(res.status, 201, `${phone}: ${JSON.stringify(res.body)}`);
-      assert.equal((await pool.query("SELECT phone FROM parent_registrations WHERE email_normalized = $1", [email])).rows[0].phone, phone);
+      assert.equal((await pool.query("SELECT phone FROM login_details WHERE email_normalized = $1", [email])).rows[0].phone, phone);
     }
     assert.equal(h.logged.length, 0, "no server error was logged");
   });
 
   it("existing accounts registered with an older phone format keep working (sign-in and their registration)", async () => {
-    await pool.query("UPDATE parent_registrations SET phone = '+91 98765 43210' WHERE email_normalized = 'parent@example.com'");
+    await pool.query("UPDATE login_details SET phone = '+91 98765 43210' WHERE email_normalized = 'parent@example.com'");
     const login = await h.api.post("/api/auth/login/password", { email: "parent@example.com", password: TEST_PASSWORD });
     assert.equal(login.status, 200);
     const state = await h.api.get("/api/onboarding", { cookie: h.cookieOf(login) });

@@ -160,7 +160,7 @@ describe("who may create tours", () => {
     assert.equal(res.status, 404);
     assert.equal((await salesB.as.get("/api/admin/trips")).status, 404);
     assert.equal((await admin.as.get(`/api/admin/trips?schoolId=${theirs.id}`)).body.trips.length, 0);
-    assert.equal((await pool.query("SELECT count(*)::int n FROM schools")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int n FROM school_details")).rows[0].n, 1);
   });
 
   it("an admin may create a tour for any school", async () => {
@@ -210,7 +210,7 @@ describe("tampering and validation", () => {
       assert.equal((await tour(salesA, s.id, { ...ok, ...bad })).status, 400, JSON.stringify(bad));
     }
     assert.equal((await tour(salesA, s.id, { ...ok, title: "'; DROP TABLE trips; --" })).status, 201, "odd text is data, never SQL");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trips")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details")).rows[0].n, 1);
   });
 
   it("an unknown or malformed school id gives 404 or 400, never a tour", async () => {
@@ -243,7 +243,7 @@ describe("duplicate submissions", () => {
     const trips = results.map((r) => r.body.trip);
     assert.equal(new Set(trips.map((t) => t.id)).size, 5);
     assert.equal(new Set(trips.map((t) => t.publicPath)).size, 5, "every address names exactly one tour");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trips WHERE school_id = $1", [s.id])).rows[0].n, 5);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE school_id = $1", [s.id])).rows[0].n, 5);
   });
 
   it("two simultaneous creations of the same new school: one wins, the other is told it exists (no duplicate school)", async () => {
@@ -252,7 +252,7 @@ describe("duplicate submissions", () => {
       salesA.as.post("/api/admin/schools", { name: "Sunrise Academy", branch: "Kolkata Branch" }),
     ]);
     assert.deepEqual(res.map((r) => r.status).sort(), [201, 409]);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM schools")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int AS n FROM school_details")).rows[0].n, 1);
     assert.equal(res.find((r) => r.status === 409).body.error.code, "SCHOOL_EXISTS");
   });
 });
@@ -276,7 +276,14 @@ describe("registrations stay with their own school and tour", () => {
     };
     const r1 = await reg("one@example.com", wordsOf(a.publicPath));
     const r2 = await reg("two@example.com", wordsOf(b.publicPath));
-    const rows = (await pool.query("SELECT r.id, e.trip_id FROM parent_registrations r JOIN trip_enrolments e ON e.registration_id = r.id")).rows;
+    const rows = (await pool.query(
+      `SELECT od.login_id AS id, sd.id AS trip_id
+         FROM onboarding_details od
+         JOIN school_details sd ON sd.school_key = od.school_key
+                               AND sd.branch_key = od.branch_key
+                               AND sd.trip_key   = od.trip_key
+        WHERE od.login_id IS NOT NULL`,
+    )).rows;
     assert.equal(rows.find((x) => x.id === r1).trip_id, a.id);
     assert.equal(rows.find((x) => x.id === r2).trip_id, b.id);
   });

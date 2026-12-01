@@ -17,7 +17,7 @@ export function createTestPool() {
 }
 
 export async function resetTables(pool) {
-  const truncate = "TRUNCATE trip_link_lookups, trip_live_locations, trip_enrolments, trip_links, trips, schools, onboarding_forms, email_otps, email_verification_tokens, drive_folders, registration_pdfs, school_details, onboarding_details, login_details CASCADE";
+  const truncate = "TRUNCATE school_details, onboarding_details, login_details CASCADE";
   const restoreSentinel = "INSERT INTO login_details (email_normalized, role, first_name, last_name, disabled_at, rate_limit_state) VALUES ('_ratelimit_@internal.invalid', 'system', 'Rate Limit', 'Sentinel', '-infinity'::timestamptz, '{\"ip\":{}}') ON CONFLICT (email_normalized) DO NOTHING";
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
@@ -171,14 +171,11 @@ export async function syncSchoolDetails(pool, tripId, { isDeployed = true, sales
     ? `ARRAY[${salesIds.map((_, i) => `$${i + 2}`).join(",")}]::uuid[]`
     : "'{}'::uuid[]";
   const params = [isDeployed, ...salesIds, tripId];
+  // tripId == school_details.id in the three-table schema
   await pool.query(
     `UPDATE school_details SET is_deployed = $1, sales_assigned = ${salesLiteral},
         updated_at = clock_timestamp()
-       FROM trips t JOIN schools s ON s.id = t.school_id
-      WHERE t.id = $${salesIds.length + 2}
-        AND school_details.school_key = s.slug
-        AND school_details.branch_key = COALESCE(s.branch_slug, 'main')
-        AND school_details.trip_key = t.slug`,
+      WHERE id = $${salesIds.length + 2}`,
     params,
   );
 }

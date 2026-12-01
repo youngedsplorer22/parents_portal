@@ -34,7 +34,7 @@ before(async () => {
   server = await listen(build(pool));
   base = `http://127.0.0.1:${server.address().port}`;
   // Same app, but every INSERT into parent_registrations fails: simulates a database outage mid-request.
-  brokenServer = await listen(build(failingDb(pool, /INSERT INTO parent_registrations/)));
+  brokenServer = await listen(build(failingDb(pool, /INSERT INTO login_details/)));
   brokenBase = `http://127.0.0.1:${brokenServer.address().port}`;
 });
 beforeEach(async () => {
@@ -65,8 +65,8 @@ async function verifiedToken(email = EMAIL) {
   return res.body.verificationToken;
 }
 const register = async (token, over = {}, opts) => json(await post("/api/registrations", { ...registrationFields(EMAIL, over), verificationToken: token }, opts));
-const rows = async () => (await pool.query("SELECT * FROM parent_registrations")).rows;
-const tokenState = async () => (await pool.query("SELECT consumed_at FROM email_verification_tokens ORDER BY created_at")).rows.map((r) => r.consumed_at);
+const rows = async () => (await pool.query("SELECT * FROM login_details WHERE role = 'parent'")).rows;
+const tokenState = async () => (await pool.query(`SELECT pending_otp->'registration'->>'verification_token_consumed_at' AS consumed_at FROM login_details WHERE pending_otp->'registration'->>'verification_token_hash' IS NOT NULL ORDER BY created_at`)).rows.map((r) => r.consumed_at);
 
 describe("POST /api/registrations: success", () => {
   it("creates the registration, answers 201 only after the insert, and never echoes the token", async () => {
@@ -246,7 +246,7 @@ describe("POST /api/registrations: server failures", () => {
     assert.equal(res.status, 500);
     assert.equal(res.body.error.code, "INTERNAL_ERROR");
     const text = JSON.stringify(res.body);
-    for (const leak of ["simulated", "INSERT", "parent_registrations", "Asha", EMAIL, token]) assert.ok(!text.includes(leak), `leaked ${leak}`);
+    for (const leak of ["simulated", "INSERT", "login_details", "Asha", EMAIL, token]) assert.ok(!text.includes(leak), `leaked ${leak}`);
     assert.equal(logged.length, 1);
     assert.ok(!logged[0].includes(token) && !logged[0].includes(EMAIL), "log must not contain the token or email");
 

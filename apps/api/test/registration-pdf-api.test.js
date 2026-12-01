@@ -53,7 +53,7 @@ async function saveDraft(who = parent, data = ANSWERS, app = h) {
 }
 const submit = (version, who = parent, app = h) => app.api.post("/api/onboarding/submit", { version, enrolmentId: who.enrolmentId, ...ACK }, { cookie: who.cookie });
 const pdfFor = (who = parent, app = h, query = "") => app.api.get(`/api/onboarding/pdf?enrolment=${who.enrolmentId}${query}`, { cookie: who.cookie, binary: true });
-const formRows = async () => (await pool.query("SELECT status, data, submitted_at FROM onboarding_forms")).rows;
+const formRows = async () => (await pool.query("SELECT status, data, submitted_at FROM onboarding_details")).rows;
 
 describe("successful submission, then the PDF", () => {
   it("the saved, submitted registration downloads as a PDF with the right data, as an attachment that is never cached", async () => {
@@ -96,7 +96,7 @@ describe("successful submission, then the PDF", () => {
       await submit((await saveDraft()).version);
       return (await pdfFor()).raw.length;
     })();
-    const schoolId = (await pool.query("SELECT id FROM schools")).rows[0].id;
+    const schoolId = (await pool.query("SELECT school_id AS id FROM school_details WHERE school_id IS NOT NULL LIMIT 1")).rows[0].id;
     assert.equal((await admin.as.put(`/api/admin/schools/${schoolId}/logo`, PNG, { raw: true, headers: { "content-type": "image/png" } })).status, 200);
     assert.ok((await pdfFor()).raw.length > without + 5000);
   });
@@ -220,7 +220,7 @@ describe("only the signed-in owner can download a registration's PDF", () => {
 describe("existing data stays compatible", () => {
   it("an account registered with an older phone format still gets its PDF, showing the number as it was saved", async () => {
     await submit((await saveDraft()).version);
-    await pool.query("UPDATE parent_registrations SET phone = '+91 98765 43210' WHERE email_normalized = 'parent@example.com'");
+    await pool.query("UPDATE login_details SET phone = '+91 98765 43210' WHERE email_normalized = 'parent@example.com'");
     const pdf = await readPdf((await pdfFor()).raw);
     assert.ok(pdf.text.includes("+91 98765 43210"));
   });

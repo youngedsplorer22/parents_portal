@@ -39,7 +39,7 @@ const register = async (email, trip, key, extra = {}) => {
   const verificationToken = await h.verifiedToken(email, "registration");
   return h.api.post("/api/registrations", { ...registrationFields(email), verificationToken, ...(trip ? { publicTrip: slugsOf(trip) } : {}), ...extra }, { headers: key === undefined ? {} : { "x-portal-key": key } });
 };
-const accounts = async () => (await pool.query("SELECT count(*)::int n FROM parent_registrations")).rows[0].n;
+const accounts = async () => (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent'")).rows[0].n;
 
 describe("PORTAL_BINDING_REQUIRED=true: only the right portal, only its bound trip", () => {
   beforeEach(() => open({ required: true }));
@@ -47,7 +47,7 @@ describe("PORTAL_BINDING_REQUIRED=true: only the right portal, only its bound tr
   it("a registration from the domestic portal for its own bound trip is accepted", async () => {
     const res = await register("a@example.com", tripD, SECRET_DOMESTIC);
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.equal((await pool.query("SELECT trip_id FROM trip_enrolments")).rows[0].trip_id, tripD.id);
+    assert.equal((await pool.query("SELECT sd.id AS trip_id FROM onboarding_details od JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key WHERE od.login_id IS NOT NULL")).rows[0].trip_id, tripD.id);
   });
 
   it("the same portal cannot register anyone on another template's trip, even a bound and open one", async () => {
@@ -100,7 +100,7 @@ describe("PORTAL_BINDING_REQUIRED=true: only the right portal, only its bound tr
     assert.equal((await enrol(tripI, SECRET_DOMESTIC)).status, 409, "wrong portal for that trip");
     assert.equal((await enrol(tripI, undefined)).status, 409, "no portal at all");
     assert.equal((await enrol(tripI, SECRET_INTL)).status, 201);
-    assert.equal((await pool.query("SELECT count(*)::int n FROM trip_enrolments")).rows[0].n, 2);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM onboarding_details WHERE school_key IS NOT NULL")).rows[0].n, 2);
   });
 
   it("people who already registered still sign in, read their registration and itinerary with no portal key at all", async () => {

@@ -72,7 +72,7 @@ describe("a hostile parent", () => {
     const who = { cookie, enrolmentId: (await h.api.get("/api/enrolments/resume", { cookie })).body.enrolmentId };
     assert.equal((await submit(who)).status, 200);
     await settle();
-    const rows = (await pool.query("SELECT status FROM registration_pdfs")).rows;
+    const rows = (await pool.query("SELECT pdf->>'status' AS status FROM onboarding_details WHERE pdf IS NOT NULL")).rows;
     assert.deepEqual(rows, [{ status: "stored" }]);
     for (const [, f] of fake.folders()) assert.ok(!/[\\/\u0000-\u001f]/.test(f.name), f.name);
     assert.equal(fake.uploads().length, 1);
@@ -139,14 +139,14 @@ describe("a hostile or broken Drive", () => {
     fake.fail(/POST \/upload/, { status: 200, rawBody: "{}" });
     await submit();
     await settle();
-    assert.equal((await pool.query("SELECT status FROM registration_pdfs")).rows[0].status, "failed");
+    assert.equal((await pool.query("SELECT pdf->>'status' AS status FROM onboarding_details WHERE pdf IS NOT NULL")).rows[0].status, "failed");
   });
 
   it("a file id with unsafe characters is refused by the database rules and recorded as a failure", async () => {
     fake.fail(/POST \/upload/, { status: 200, rawBody: JSON.stringify({ id: "../../etc/passwd", size: "5" }) });
     await submit();
     await settle();
-    const r = (await pool.query("SELECT status, drive_file_id FROM registration_pdfs")).rows[0];
+    const r = (await pool.query("SELECT pdf->>'status' AS status, pdf->>'drive_file_id' AS drive_file_id FROM onboarding_details WHERE pdf IS NOT NULL")).rows[0];
     assert.equal(r.status, "failed");
     assert.equal(r.drive_file_id, null);
   });
@@ -177,7 +177,7 @@ describe("a hostile or broken Drive", () => {
     fake.fail(/POST \/upload/, { status: 500, rawBody: JSON.stringify({ error: { message: "token ya29.SECRET-VALUE refresh 1//0SECRET" } }) });
     await submit();
     await settle();
-    for (const text of [JSON.stringify(h.logged), JSON.stringify(quiet.logged), JSON.stringify((await pool.query("SELECT * FROM registration_pdfs")).rows)]) {
+    for (const text of [JSON.stringify(h.logged), JSON.stringify(quiet.logged), JSON.stringify((await pool.query("SELECT pdf FROM onboarding_details WHERE pdf IS NOT NULL")).rows)]) {
       assert.ok(!text.includes("SECRET"), "no response body text anywhere");
     }
     void logs;
@@ -188,7 +188,7 @@ describe("a hostile or broken Drive", () => {
     await submit();
     await settle();
     assert.equal(fake.files.size, 0);
-    assert.equal((await pool.query("SELECT last_error_code FROM registration_pdfs")).rows[0].last_error_code, "ACCOUNT_MISMATCH");
+    assert.equal((await pool.query("SELECT pdf->>'last_error_code' AS last_error_code FROM onboarding_details WHERE pdf IS NOT NULL")).rows[0].last_error_code, "ACCOUNT_MISMATCH");
   });
 });
 
@@ -214,10 +214,10 @@ describe("an operator's mistakes", () => {
     await submit();
     await settle(); // the app's own background copy goes to the real destination first
     const uploaded = fake.uploads().length;
-    const id = (await pool.query("SELECT id FROM onboarding_forms")).rows[0].id;
+    const id = (await pool.query("SELECT id FROM onboarding_details WHERE status = 'submitted' LIMIT 1")).rows[0].id;
     // A second configuration whose destination says someone else: it must refuse, because the token belongs to dest@example.com.
     assert.equal((await storage.store(id)).status, "failed");
-    assert.equal((await pool.query("SELECT last_error_code FROM registration_pdfs")).rows[0].last_error_code, "ACCOUNT_MISMATCH");
+    assert.equal((await pool.query("SELECT pdf->>'last_error_code' AS last_error_code FROM onboarding_details WHERE pdf IS NOT NULL")).rows[0].last_error_code, "ACCOUNT_MISMATCH");
     assert.equal(fake.uploads().length, uploaded, "nothing more was uploaded");
   });
 });

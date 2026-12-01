@@ -14,7 +14,18 @@ const itemView = (r) => ({
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
-const ITEM_COLUMNS = "id, trip_id, day_number, position, title, details, created_at, updated_at";
+
+/** Map a JSONB itinerary array element to the same shape as itemView. */
+const itemFromJsonb = (item, tripId) => ({
+  id: item.id,
+  tripId,
+  dayNumber: item.day_number,
+  position: item.position,
+  title: item.title,
+  details: item.details ?? null,
+  createdAt: item.created_at,
+  updatedAt: item.updated_at,
+});
 
 /**
  * The itinerary, for Sales. Authorization is decided HERE, from req.staff (set by requireStaff, never from the request).
@@ -37,14 +48,8 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
     const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $3" : "";
     const params = templateKey ? [tripId, actor.id, templateKey] : [tripId, actor.id];
     const { rows } = await q.query(
-      `SELECT 1
-         FROM trips t
-         JOIN schools s ON s.id = t.school_id
-         JOIN school_details sd
-           ON sd.school_key = s.slug
-          AND sd.branch_key = COALESCE(s.branch_slug, 'main')
-          AND sd.trip_key = t.slug
-        WHERE t.id = $1
+      `SELECT 1 FROM school_details sd
+        WHERE sd.id = $1
           AND $2 = ANY(sd.sales_assigned)
           ${deploymentClause}`,
       params,
@@ -58,11 +63,10 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
     const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $2" : "";
     const params = templateKey ? [actor.id, templateKey] : [actor.id];
     const { rows } = await db.query(
-      `SELECT t.id, t.title, t.destination, t.academic_year, t.tour_type, t.status, s.name AS school_name, s.branch AS school_branch,
-              (SELECT count(*)::int FROM trip_itinerary_items i WHERE i.trip_id = t.id) AS itinerary_count
+      `SELECT sd.id, sd.trip_title AS title, sd.destination, sd.academic_year, sd.tour_type, sd.status,
+              sd.school_name, sd.branch_name AS school_branch,
+              jsonb_array_length(sd.itinerary) AS itinerary_count
          FROM school_details sd
-         JOIN schools s ON s.slug = sd.school_key AND COALESCE(s.branch_slug, 'main') = sd.branch_key
-         JOIN trips t ON t.school_id = s.id AND t.slug = sd.trip_key
         WHERE $1 = ANY(sd.sales_assigned)
           ${deploymentClause}`,
       params,
@@ -75,20 +79,58 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
 
   async function listItems(actor, tripId, portalTemplateKey = null) {
     await authorizeTrip(db, actor, tripId, portalTemplateKey);
-    const { rows } = await db.query(`SELECT ${ITEM_COLUMNS} FROM trip_itinerary_items WHERE trip_id = $1 ORDER BY day_number, position, created_at, id`, [tripId]);
-    return rows.map(itemView);
+    const { rows } = await db.query(
+      "SELECT itinerary FROM school_details WHERE id = $1",
+      [tripId],
+    );
+    if (!rows[0]) return [];
+    const items = rows[0].itinerary ?? [];
+    return items
+      .sort((a, b) => a.day_number - b.day_number || a.position - b.position)
+      .map((item) => itemFromJsonb(item, tripId));
   }
 
   async function addItem(actor, tripId, input, portalTemplateKey = null) {
     return withTransaction(db, async (client) => {
       await authorizeTrip(client, actor, tripId, portalTemplateKey);
+      const newItem = {
+        id: null, // set by DB function below
+        day_number: input.dayNumber,
+        position: input.position ?? 0,
+        title: input.title,
+        details: input.details ?? null,
+        created_by_login_id: actor.id,
+        updated_by_login_id: actor.id,
+        created_at: null,
+        updated_at: null,
+      };
+      // Build the new item as JSONB with server-generated UUID and timestamps
       const { rows } = await client.query(
-        `INSERT INTO trip_itinerary_items (trip_id, day_number, position, title, details, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING ${ITEM_COLUMNS}`,
+        `UPDATE school_details
+            SET itinerary = itinerary || jsonb_build_array(
+              jsonb_build_object(
+                'id',                   gen_random_uuid(),
+                'day_number',           $2::int,
+                'position',             $3::int,
+                'title',                $4::text,
+                'details',              $5::text,
+                'created_by_login_id',  $6::text,
+                'updated_by_login_id',  $6::text,
+                'created_at',           clock_timestamp(),
+                'updated_at',           clock_timestamp()
+              )
+            ),
+            updated_at = clock_timestamp()
+          WHERE id = $1
+          RETURNING itinerary`,
         [tripId, input.dayNumber, input.position ?? 0, input.title, input.details ?? null, actor.id],
       );
-      await recordAudit(client, actor, "itinerary.create", "trip", tripId, { itemId: rows[0].id, day: input.dayNumber });
-      return itemView(rows[0]);
+      if (!rows[0]) throw notFoundError();
+      // The new item is the last element of the returned itinerary array
+      const items = rows[0].itinerary;
+      const added = items[items.length - 1];
+      await recordAudit(client, actor, "itinerary.create", "trip", tripId, { itemId: added.id, day: input.dayNumber });
+      return itemFromJsonb(added, tripId);
     });
   }
 
@@ -96,23 +138,40 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
     return withTransaction(db, async (client) => {
       await authorizeTrip(client, actor, tripId, portalTemplateKey);
       if (typeof itemId !== "string" || !UUID.test(itemId)) throw notFoundError();
-      // The item must belong to THIS trip: the trip in the URL is what was authorised.
-      const { rows: found } = await client.query("SELECT * FROM trip_itinerary_items WHERE id = $1 AND trip_id = $2 FOR UPDATE", [itemId, tripId]);
-      if (found.length === 0) throw notFoundError();
-      const cur = found[0];
-      const next = {
-        day: patch.dayNumber ?? cur.day_number,
-        pos: patch.position ?? cur.position,
-        title: patch.title ?? cur.title,
-        details: patch.details !== undefined ? patch.details : cur.details,
-      };
+      // Update the matching item in the JSONB array; fail if not found
       const { rows } = await client.query(
-        `UPDATE trip_itinerary_items SET day_number = $2, position = $3, title = $4, details = $5, updated_by = $6, updated_at = clock_timestamp()
-          WHERE id = $1 RETURNING ${ITEM_COLUMNS}`,
-        [itemId, next.day, next.pos, next.title, next.details, actor.id],
+        `UPDATE school_details
+            SET itinerary = (
+              SELECT jsonb_agg(
+                CASE WHEN (item->>'id') = $2
+                THEN item
+                  || jsonb_strip_nulls(jsonb_build_object(
+                       'day_number',          $3::int,
+                       'position',            $4::int,
+                       'title',               $5::text,
+                       'details',             $6::text,
+                       'updated_by_login_id', $7::text,
+                       'updated_at',          clock_timestamp()
+                     ))
+                ELSE item
+                END
+              )
+              FROM jsonb_array_elements(itinerary) AS item
+            ),
+            updated_at = clock_timestamp()
+          WHERE id = $1
+            AND EXISTS (SELECT 1 FROM jsonb_array_elements(itinerary) AS item WHERE (item->>'id') = $2)
+          RETURNING itinerary`,
+        [tripId, itemId,
+         patch.dayNumber ?? null, patch.position ?? null,
+         patch.title ?? null, patch.details !== undefined ? (patch.details ?? null) : null,
+         actor.id],
       );
+      if (!rows[0]) throw notFoundError();
+      const updated = (rows[0].itinerary ?? []).find((item) => item.id === itemId);
+      if (!updated) throw notFoundError();
       await recordAudit(client, actor, "itinerary.update", "trip", tripId, { itemId });
-      return itemView(rows[0]);
+      return itemFromJsonb(updated, tripId);
     });
   }
 
@@ -120,11 +179,20 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
     return withTransaction(db, async (client) => {
       await authorizeTrip(client, actor, tripId, portalTemplateKey);
       if (typeof itemId !== "string" || !UUID.test(itemId)) throw notFoundError();
-      const { rowCount } = await client.query(
-        "DELETE FROM trip_itinerary_items WHERE id = $1 AND trip_id = $2",
-        [itemId, tripId],
+      const { rows } = await client.query(
+        `UPDATE school_details
+            SET itinerary = (
+              SELECT COALESCE(jsonb_agg(item), '[]'::jsonb)
+              FROM jsonb_array_elements(itinerary) AS item
+              WHERE (item->>'id') != $2
+            ),
+            updated_at = clock_timestamp()
+          WHERE id = $1
+            AND EXISTS (SELECT 1 FROM jsonb_array_elements(itinerary) AS item WHERE (item->>'id') = $2)
+          RETURNING id`,
+        [tripId, itemId],
       );
-      if (rowCount === 0) throw notFoundError();
+      if (rows.length === 0) throw notFoundError();
       await recordAudit(client, actor, "itinerary.delete", "trip", tripId, { itemId });
     });
   }

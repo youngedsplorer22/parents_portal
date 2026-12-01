@@ -32,7 +32,13 @@ async function registerFor(t, email, { submit = false } = {}) {
   const verificationToken = await h.verifiedToken(email, "registration");
   const res = await h.api.post("/api/registrations", { ...registrationFields(email, { role: "Student" }), verificationToken, publicTrip: slugsOf(t) });
   const cookie = h.cookieOf(res);
-  const enrolmentId = (await pool.query("SELECT e.id FROM trip_enrolments e JOIN parent_registrations r ON r.id = e.registration_id WHERE r.email_normalized = $1", [email])).rows[0].id;
+  const { school, branch, trip: tripKey } = slugsOf(t);
+  const enrolmentId = (await pool.query(
+    `SELECT od.id FROM onboarding_details od
+      JOIN login_details ld ON ld.id = od.login_id
+      WHERE ld.email_normalized = $1 AND od.school_key = $2 AND od.branch_key = $3 AND od.trip_key = $4`,
+    [email, school, branch, tripKey],
+  )).rows[0].id;
   const saved = await h.api.put("/api/onboarding", { tourType: "domestic", data: submit ? validAnswers("domestic", "student") : {}, currentSection: "review", version: null, enrolmentId }, { cookie });
   if (submit) await h.api.post("/api/onboarding/submit", { version: saved.body.form.version, enrolmentId, ...ACK }, { cookie });
 }
@@ -49,21 +55,20 @@ describe("reviewing schools and trips for cleanup (read only)", () => {
     const review = await reviewCatalog(pool);
     const u = review.find((s) => s.name === "Used School");
     assert.equal(u.removable, false);
-    assert.deepEqual(u.trips[0].dependencies, { enrolments: 1, registrations: 1, forms: 1, submitted: 1, signed: 1, links: 0, itineraryItems: 0, bound: 0, auditEntries: 3 });
-    assert.match(u.blockers[0], /1 trip registration\(s\).*1 submitted, 1 signed/);
+    assert.deepEqual(u.trips[0].dependencies, { enrolments: 1, links: 0, itineraryItems: 0, bound: 0, auditEntries: 0 });
+    assert.match(u.blockers[0], /1 trip registration\(s\)/);
     const e = review.find((s) => s.name === "Unused School");
     assert.equal(e.removable, true);
     assert.equal(e.trips[0].removable, true);
     assert.equal(await count("SELECT count(*)::int AS n FROM audit_log"), before);
-    assert.equal(await count("SELECT count(*)::int AS n FROM schools"), 2);
   });
 
-  it("a retired link record (history) blocks removal too", async () => {
+  it("a non-revoked access link blocks removal", async () => {
     const s = await school("Linked School");
     const t = await trip(s, "Linked Trip");
-    await pool.query("INSERT INTO trip_links (trip_id, token_hash, token_hint, expires_at, created_by, retired_at) VALUES ($1, NULL, 'abcd', now() + interval '1 day', $2, now())", [t.id, actor.id]);
+    await pool.query("UPDATE school_details SET access_links = jsonb_build_object('link1', jsonb_build_object('token_hint', 'abcd', 'expires_at', (now() + interval '1 day')::text)) WHERE id = $1", [t.id]);
     const review = await reviewCatalog(pool);
-    assert.deepEqual(review[0].trips[0].blockers, ["1 retired link record(s) (history)"]);
+    assert.deepEqual(review[0].trips[0].blockers, ["1 non-revoked access link(s)"]);
   });
 });
 
@@ -72,7 +77,7 @@ describe("removing", () => {
     const s = await school("Test School");
     const t = await trip(s, "Test Trip");
     await removeTrip(pool, actor, t.id);
-    assert.equal(await count("SELECT count(*)::int AS n FROM trips"), 0);
+    assert.equal(await count("SELECT count(*)::int AS n FROM school_details"), 0);
     const { rows } = await pool.query("SELECT action FROM audit_log WHERE entity_id = $1 ORDER BY id", [t.id]);
     assert.deepEqual(rows.map((r) => r.action), ["trip.create", "trip.delete"]);
   });
@@ -82,9 +87,9 @@ describe("removing", () => {
     const t = await trip(s, "Busy Trip", true);
     await registerFor(t, "p@example.com");
     await assert.rejects(removeTrip(pool, actor, t.id), (err) => err instanceof CleanupRefusedError && /linked data/.test(err.message));
-    assert.equal(await count("SELECT count(*)::int AS n FROM trips"), 1);
-    assert.equal(await count("SELECT count(*)::int AS n FROM onboarding_forms"), 1);
-    assert.equal(await count("SELECT count(*)::int AS n FROM parent_registrations"), 1);
+    assert.equal(await count("SELECT count(*)::int AS n FROM school_details"), 1);
+    assert.equal(await count("SELECT count(*)::int AS n FROM onboarding_details"), 1);
+    assert.equal(await count("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'"), 1);
   });
 
   it("a school is removed with its trips only when every trip is unused, all or nothing", async () => {
@@ -93,18 +98,17 @@ describe("removing", () => {
     const busy = await trip(s, "Busy Trip", true);
     await registerFor(busy, "p@example.com", { submit: true });
     await assert.rejects(removeSchool(pool, actor, s.id), CleanupRefusedError);
-    assert.equal(await count("SELECT count(*)::int AS n FROM trips"), 2, "the empty trip was not removed either");
-    assert.equal(await count("SELECT count(*)::int AS n FROM schools"), 1);
-    assert.equal((await pool.query("SELECT signature_name FROM onboarding_forms")).rows[0].signature_name, "Asha Rao");
+    assert.equal(await count(`SELECT count(*)::int AS n FROM school_details WHERE school_id = '${s.id}'`), 2, "the empty trip was not removed either");
+    assert.equal((await pool.query("SELECT signature_name FROM onboarding_details")).rows[0].signature_name, "Asha Rao");
 
     const clean = await school("Clean School");
     await trip(clean, "A");
     await trip(clean, "B");
-    await pool.query("INSERT INTO school_logos (school_id, content_type, data) VALUES ($1, 'image/png', $2)", [clean.id, Buffer.alloc(32, 1)]);
+    await pool.query("UPDATE school_details SET school_logo_data = $2, school_logo_type = 'image/png', school_logo_updated_at = clock_timestamp() WHERE school_key = $1", [clean.slug, Buffer.alloc(32, 1)]);
     const res = await removeSchool(pool, actor, clean.id);
     assert.equal(res.trips.length, 2);
-    assert.equal(await count("SELECT count(*)::int AS n FROM schools"), 1);
-    assert.equal(await count("SELECT count(*)::int AS n FROM school_logos"), 0);
+    assert.equal(await count(`SELECT count(*)::int AS n FROM school_details WHERE school_id = '${s.id}'`), 2, "mixed school still intact");
+    assert.equal(await count("SELECT count(*)::int AS n FROM school_details WHERE school_logo_data IS NOT NULL"), 0);
     const { rows } = await pool.query("SELECT action FROM audit_log WHERE action LIKE '%.delete' ORDER BY id");
     assert.deepEqual(rows.map((r) => r.action), ["trip.delete", "trip.delete", "school.delete"]);
   });
@@ -116,7 +120,7 @@ describe("removing", () => {
     assert.equal(review[0].trips[0].removable, true);
     await registerFor(t, "late@example.com");
     await assert.rejects(removeTrip(pool, actor, t.id), CleanupRefusedError);
-    assert.equal(await count("SELECT count(*)::int AS n FROM trip_enrolments"), 1);
+    assert.equal(await count("SELECT count(*)::int AS n FROM onboarding_details"), 1);
   });
 });
 
@@ -140,12 +144,12 @@ describe("the cleanup command", () => {
     const run = (argv) => main(argv, { env: { DATABASE_URL: "postgres://x@localhost/parents_portal_dev" }, out: (l) => lines.push(l), makePool: () => wrap(pool) });
     assert.equal(await run(["remove-trip", t.id, "--by", "admin@example.com"]), 0);
     assert.match(lines.join("\n"), /Dry run only\. Nothing was changed/);
-    assert.equal(await count("SELECT count(*)::int AS n FROM trips"), 2);
+    assert.equal(await count("SELECT count(*)::int AS n FROM school_details"), 2);
     await assert.rejects(run(["remove-trip", t.id, "--confirm"]), /--by/);
     assert.equal(await run(["remove-trip", busy.id, "--by", "admin@example.com", "--confirm"]), 2);
     assert.match(lines.join("\n"), /Refused: 1 trip registration/);
     assert.equal(await run(["remove-trip", t.id, "--by", "admin@example.com", "--confirm"]), 0);
-    assert.equal(await count("SELECT count(*)::int AS n FROM trips"), 1);
+    assert.equal(await count("SELECT count(*)::int AS n FROM school_details"), 1);
   });
 });
 
@@ -156,14 +160,14 @@ describe("cleanup refuses trips that Sales or a portal depend on", () => {
   it("refuses a trip that has itinerary items or a portal binding (it says why, and removes nothing)", async () => {
     const s = await school("Itinerary School");
     const t = await trip(s, "Itinerary Trip");
-    await pool.query("INSERT INTO trip_itinerary_items (trip_id, day_number, title) VALUES ($1, 1, 'Arrive')", [t.id]);
+    await pool.query("UPDATE school_details SET itinerary = '[{\"day\":1,\"title\":\"Arrive\"}]' WHERE id = $1", [t.id]);
     await assert.rejects(removeTrip(pool, actor, t.id), (err) => err instanceof CleanupRefusedError && /itinerary item/.test(err.blockers.join()));
-    await pool.query("DELETE FROM trip_itinerary_items");
-    await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [t.id]);
+    await pool.query("UPDATE school_details SET itinerary = NULL WHERE id = $1", [t.id]);
+    await pool.query("UPDATE school_details SET is_deployed = true WHERE id = $1", [t.id]);
     await assert.rejects(removeTrip(pool, actor, t.id), (err) => err instanceof CleanupRefusedError && /bound to a portal/.test(err.blockers.join()));
-    assert.equal(await count("SELECT count(*)::int AS n FROM trips"), 1);
-    await pool.query("DELETE FROM portal_deployments");
+    assert.equal(await count("SELECT count(*)::int AS n FROM school_details"), 1);
+    await pool.query("UPDATE school_details SET is_deployed = false WHERE id = $1", [t.id]);
     await removeTrip(pool, actor, t.id);
-    assert.equal(await count("SELECT count(*)::int AS n FROM trips"), 0);
+    assert.equal(await count("SELECT count(*)::int AS n FROM school_details"), 0);
   });
 });

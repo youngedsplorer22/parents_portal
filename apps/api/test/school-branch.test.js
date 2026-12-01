@@ -26,7 +26,7 @@ describe("school branch", () => {
     const res = await create({ name: "Greenfield Public School", branch: "  Kolkata   Branch " });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     assert.equal(res.body.school.branch, "Kolkata Branch");
-    const row = (await pool.query("SELECT branch, branch_normalized FROM schools")).rows[0];
+    const row = (await pool.query("SELECT branch_name AS branch, lower(branch_name) AS branch_normalized FROM school_details WHERE branch_name IS NOT NULL LIMIT 1")).rows[0];
     assert.deepEqual(row, { branch: "Kolkata Branch", branch_normalized: "kolkata branch" });
     await activeTrip(res.body.school.id);
     assert.equal((await admin.as.get("/api/admin/schools")).body.schools[0].branch, "Kolkata Branch");
@@ -36,7 +36,7 @@ describe("school branch", () => {
   it("is optional: a school without one is stored with no branch, and an empty value means none", async () => {
     assert.equal((await create({ name: "Alpha School" })).body.school.branch, null);
     assert.equal((await create({ name: "Beta School", branch: "" })).body.school.branch, null);
-    assert.deepEqual((await pool.query("SELECT branch_normalized FROM schools ORDER BY name")).rows, [{ branch_normalized: "" }, { branch_normalized: "" }]);
+    assert.deepEqual((await pool.query("SELECT COALESCE(lower(branch_name), '') AS branch_normalized FROM school_details WHERE school_id IS NOT NULL GROUP BY (school_key, branch_key, school_id) ORDER BY school_name")).rows, [{ branch_normalized: "" }, { branch_normalized: "" }]);
   });
 
   it("the same school may have several branches; the same school AND branch twice is refused (any letter case or spacing)", async () => {
@@ -94,7 +94,14 @@ describe("school branch", () => {
     assert.equal((await h.api.get("/api/join/greenfield/delhi/annual-trip")).body.school.branch, "Delhi");
     const verificationToken = await h.verifiedToken("p@example.com", "registration");
     await h.api.post("/api/registrations", { ...registrationFields("p@example.com", { role: "Student" }), verificationToken, publicTrip: { school: "greenfield", branch: "delhi", trip: "annual-trip" } });
-    const { rows } = await pool.query("SELECT e.trip_id FROM trip_enrolments e");
+    const { rows } = await pool.query(
+      `SELECT sd.id AS trip_id
+         FROM onboarding_details od
+         JOIN school_details sd ON sd.school_key = od.school_key
+                               AND sd.branch_key = od.branch_key
+                               AND sd.trip_key   = od.trip_key
+        WHERE od.login_id IS NOT NULL`,
+    );
     assert.deepEqual(rows, [{ trip_id: td.id }]);
   });
 
@@ -106,7 +113,7 @@ describe("school branch", () => {
   });
 
   it("schools that existed before branches keep working unchanged", async () => {
-    await pool.query("INSERT INTO schools (name, name_normalized, slug, branch_slug) VALUES ('Old School', 'old school', 'old-school', 'main')");
+    await create({ name: "Old School" });
     const listed = (await admin.as.get("/api/admin/schools")).body.schools;
     assert.deepEqual(listed.map((s) => [s.name, s.branch]), [["Old School", null]]);
     assert.equal((await create({ name: "Old School" })).status, 409, "the old name is still protected");

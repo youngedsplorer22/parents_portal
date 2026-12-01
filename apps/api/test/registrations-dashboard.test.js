@@ -169,7 +169,7 @@ describe("saving and resuming each registration separately", () => {
     const listed = (await list(p)).body.enrolments;
     assert.equal(listed.length, 1);
     assert.equal(listed[0].form.status, "submitted");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_forms")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n, 1);
   });
 
   it("an incomplete draft can never be submitted", async () => {
@@ -191,7 +191,7 @@ describe("saving and resuming each registration separately", () => {
       const res = await save(p, { tourType: "domestic", data: { fullName: "Asha", ...extra }, currentSection: null, version: null, enrolmentId: id });
       assert.equal(res.status, 400, JSON.stringify(extra));
     }
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_forms")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n, 0);
   });
 
   it("after public registration is switched off, and the trip closed, the parent still reaches their saved registration from the list", async () => {

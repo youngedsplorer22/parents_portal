@@ -1,7 +1,6 @@
 import { withTransaction } from "../../db/transaction.js";
 import { AppError } from "../email-otp/errors.js";
 import { emailAlreadyRegisteredError, verificationRequiredError } from "./errors.js";
-import { insertEnrolment } from "../enrolments/repository.js";
 import { roleKey } from "../onboarding/definitions.js";
 import * as repo from "./repository.js";
 
@@ -72,12 +71,13 @@ export function createRegistrationService({ db, emailOtp, sessions, passwords, c
           verifiedAt: token.verifiedAt,
           participantRole: roleKey(fields.role) ?? null,
         });
+        if (!row) throw emailAlreadyRegisteredError();
         const loginId = row.id;
 
         if (trip) {
-          await insertEnrolment(client, { registrationId: loginId, tripId: trip.tripId });
+          // tripId = school_details.id; look up trip address from school_details
           const { rows: slugRows } = await client.query(
-            "SELECT t.slug AS trip_key, s.slug AS school_key, COALESCE(s.branch_slug, 'main') AS branch_key, t.tour_type, t.payment_mode FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1",
+            "SELECT trip_key, school_key, branch_key, tour_type, payment_mode FROM school_details WHERE id = $1",
             [trip.tripId],
           );
           if (slugRows[0]) {

@@ -18,8 +18,24 @@ let school;
 let parent;
 
 const ANSWERS = { ...validAnswers("domestic", "student"), fullName: "Asha Rao", dateOfBirth: "2016-05-04", phone: "9876543210", remark: "Window seat please" };
-const row = async () => (await pool.query("SELECT * FROM registration_pdfs")).rows[0];
-const formRows = async () => (await pool.query("SELECT status FROM onboarding_forms")).rows;
+const row = async () => {
+  const { rows } = await pool.query("SELECT pdf FROM onboarding_details WHERE pdf IS NOT NULL LIMIT 1");
+  if (!rows[0]) return undefined;
+  const p = rows[0].pdf;
+  return {
+    status: p.status ?? null,
+    drive_file_id: p.drive_file_id ?? null,
+    destination: p.destination ?? null,
+    sha256: p.sha256 ?? null,
+    stored_at: p.stored_at ? new Date(p.stored_at) : null,
+    last_error_code: p.last_error_code ?? null,
+    claimed_at: p.claimed_at ? new Date(p.claimed_at) : null,
+    attempts: p.attempts ?? 0,
+    next_retry_at: p.next_retry_at ? new Date(p.next_retry_at) : null,
+    last_attempt_at: p.last_attempt_at ? new Date(p.last_attempt_at) : null,
+  };
+};
+const formRows = async () => (await pool.query("SELECT status FROM onboarding_details WHERE status IS NOT NULL")).rows;
 
 async function open({ drive = fake, db = pool, ...rest } = {}) {
   const app = await startApp({ db, drive, ...rest });
@@ -114,7 +130,7 @@ describe("submitting", () => {
     assert.equal(again.status, 409);
     await settle();
     assert.equal(fake.uploads().length, 1);
-    assert.equal((await pool.query("SELECT count(*)::int n FROM registration_pdfs")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM onboarding_details WHERE pdf IS NOT NULL")).rows[0].n, 1);
   });
 
   it("with no Drive configured at all the submission works and the status says so (nothing is claimed as stored)", async () => {
@@ -125,7 +141,7 @@ describe("submitting", () => {
     const sub = await submit(who, plain);
     assert.equal(sub.status, 200);
     assert.deepEqual(sub.body.pdf, { status: "not_configured" });
-    assert.equal((await pool.query("SELECT count(*)::int n FROM registration_pdfs")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM onboarding_details WHERE pdf IS NOT NULL")).rows[0].n, 0);
     assert.deepEqual((await get("/pdf/status", who, plain)).body.pdf, { status: "not_configured" });
     assert.deepEqual((await retry(who, plain)).body.pdf, { status: "not_configured" });
     assert.equal(fake.requests.length, 0, "no network call to Google");
@@ -174,14 +190,12 @@ describe("the dashboard's data", () => {
     await submit();
     await settle();
     // As if it had been submitted before this feature: no record, and nothing in Drive.
-    await pool.query("DELETE FROM registration_pdfs");
-    await pool.query("DELETE FROM drive_folders");
+    await pool.query("UPDATE onboarding_details SET pdf = NULL WHERE pdf IS NOT NULL");
     fake.files.clear();
     assert.deepEqual((await get("/pdf/status")).body.pdf, { status: "pending" }, "asking for the status makes the record");
     // Drain the upload that the status check scheduled before resetting state, so the sweep test starts from a clean slate.
     await settle();
-    await pool.query("DELETE FROM registration_pdfs");
-    await pool.query("DELETE FROM drive_folders");
+    await pool.query("UPDATE onboarding_details SET pdf = NULL WHERE pdf IS NOT NULL");
     fake.files.clear();
     assert.equal(await h.services.onboarding.sweepPdfStorage(), 1, "and without that, the sweep finds the form itself");
     await settle();
@@ -193,8 +207,7 @@ describe("opening the dashboard starts any missing storing straight away", () =>
   const asIfSubmittedBefore = async () => {
     await submit();
     await settle();
-    await pool.query("DELETE FROM registration_pdfs");
-    await pool.query("DELETE FROM drive_folders");
+    await pool.query("UPDATE onboarding_details SET pdf = NULL WHERE pdf IS NOT NULL");
     fake.files.clear();
   };
 
@@ -292,7 +305,7 @@ describe("retrying", () => {
     await submit();
     await settle();
     assert.equal((await row()).status, "failed");
-    await pool.query("UPDATE registration_pdfs SET last_attempt_at = now() - interval '1 minute'");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('last_attempt_at', (now() - interval '1 minute')::text) WHERE pdf IS NOT NULL");
     const results = await Promise.all([retry(), retry(), retry()]);
     // One of them starts the attempt (202); the others are either told it is already under way / done, or to wait a
     // moment (429) if they arrive after it began. All three are fine: what matters is the single file below.
@@ -392,7 +405,7 @@ describe("the declaration box and verified acceptance", () => {
 
 describe("failures at the database", () => {
   it("if recording the PDF status itself fails after submitting, the submission still stands", async () => {
-    const flaky = await open({ db: failingDb(pool, /INSERT INTO registration_pdfs/) });
+    const flaky = await open({ db: failingDb(pool, /pdf = '{"status":"pending"/) });
     const sub = await submit(parent, flaky);
     assert.equal(sub.status, 200, JSON.stringify(sub.body));
     assert.equal((await formRows())[0].status, "submitted");

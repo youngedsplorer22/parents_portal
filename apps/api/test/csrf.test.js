@@ -43,7 +43,7 @@ describe("cross-site writes are refused on every API write, not only the staff o
       assert.equal(res.body.error.code, "CROSS_SITE_REQUEST", `${method} ${path}`);
     }
     assert.equal(h.sender.sent.length, 0, "no code was sent for a cross-site request");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM email_otps")).rows[0].n, 0, "and none was created");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE pending_otp IS NOT NULL AND pending_otp != '{}'::jsonb")).rows[0].n, 0, "and none was created");
   });
 
   it("a malformed Origin is refused too", async () => {

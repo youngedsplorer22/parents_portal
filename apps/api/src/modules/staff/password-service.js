@@ -98,12 +98,6 @@ export function createStaffPasswordService({ db, emailOtp, passwords, sender, lo
          WHERE id = $1`,
         [staff.id],
       );
-      // Any other verified-but-unused authorisation for this email dies with this one.
-      await client.query(
-        `UPDATE email_verification_tokens SET consumed_at = clock_timestamp()
-          WHERE email_normalized = $1 AND purpose = $2 AND consumed_at IS NULL`,
-        [email, PURPOSE],
-      );
       // Ownership of the mailbox was just proven, so a lock-out from earlier guesses ends.
       await throttle.clearIn(client, email);
       await recordAudit(client, { id: staff.id, email }, staff.pending ? "staff.password_set" : "staff.password_reset", "staff", staff.id, {});

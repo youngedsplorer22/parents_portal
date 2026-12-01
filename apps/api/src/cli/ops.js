@@ -108,9 +108,9 @@ export function createOps({ db, env = {}, user = "developer" }) {
   async function findTrip(ref) {
     const w = parseTripRef(ref);
     const { rows } = await db.query(
-      `SELECT t.id, t.title, t.destination, t.status, t.public_registration, t.template_key, t.tour_type, t.payment_mode, t.academic_year,
-              t.slug, s.slug AS school_slug, s.branch_slug, s.name AS school_name, s.branch AS school_branch
-         FROM schools s JOIN trips t ON t.school_id = s.id WHERE s.slug = $1 AND s.branch_slug = $2 AND t.slug = $3`,
+      `SELECT sd.id, sd.trip_title AS title, sd.destination, sd.status, sd.public_registration, sd.template_key, sd.tour_type, sd.payment_mode, sd.academic_year,
+              sd.trip_key AS slug, sd.school_key AS school_slug, sd.branch_key AS branch_slug, sd.school_name, sd.branch_name AS school_branch
+         FROM school_details sd WHERE sd.school_key = $1 AND sd.branch_key = $2 AND sd.trip_key = $3`,
       [w.school, w.branch, w.trip],
     );
     if (!rows[0]) throw new OpsError(`No trip at ${w.school}/${w.branch}/${w.trip}. Run: npm run ops -- trip:list`);
@@ -154,10 +154,11 @@ export function createOps({ db, env = {}, user = "developer" }) {
 
     async "trip:list"({ flags }, out) {
       const { rows } = await db.query(
-        `SELECT s.slug AS school_slug, s.branch_slug, t.slug, t.title, t.status, t.public_registration, t.template_key, t.academic_year, s.name, s.branch,
-                (d.trip_id IS NOT NULL) AS bound
-           FROM trips t JOIN schools s ON s.id = t.school_id LEFT JOIN portal_deployments d ON d.trip_id = t.id
-          ${flags.school ? "WHERE s.name_normalized = $1" : ""} ORDER BY s.name, t.created_at, t.id LIMIT 500`,
+        `SELECT sd.school_key AS school_slug, sd.branch_key AS branch_slug, sd.trip_key AS slug,
+                sd.trip_title AS title, sd.status, sd.public_registration, sd.template_key, sd.academic_year,
+                sd.school_name AS name, sd.branch_name AS branch, sd.is_deployed AS bound
+           FROM school_details sd
+          ${flags.school ? "WHERE lower(trim(regexp_replace(sd.school_name, '\\s+', ' ', 'g'))) = $1" : ""} ORDER BY sd.school_name, sd.created_at, sd.id LIMIT 500`,
         flags.school ? [normalizeSchoolName(flags.school)] : [],
       );
       if (rows.length === 0) out("No trips.");

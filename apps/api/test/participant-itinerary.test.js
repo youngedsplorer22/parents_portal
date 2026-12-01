@@ -27,7 +27,7 @@ beforeEach(async () => {
     await admin.as.post(`/api/admin/trips/${t.id}/public-registration`, { enabled: true });
   }
   // Bind tripA as the deployment-configured trip for this portal; also assign the sales user (many-to-many model).
-  await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
+  // is_deployed and sales_assigned are set via syncSchoolDetails below; no portal_deployments table in new schema.
   const { rows: [salesRow] } = await pool.query("SELECT id FROM login_details WHERE email_normalized = 'sales@company.example' AND role != 'parent'");
   await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [salesRow.id] });
 });
@@ -116,6 +116,6 @@ describe("a participant cannot reach anyone else's itinerary", () => {
       const res = method === "del" ? await h.api.del(`/api/enrolments/${mine.enrolmentId}/itinerary`, { cookie: mine.cookie }) : await h.api[method](`/api/enrolments/${mine.enrolmentId}/itinerary`, { dayNumber: 1, title: "Hacked" }, { cookie: mine.cookie });
       assert.ok([404, 405].includes(res.status), `${method} -> ${res.status}`);
     }
-    assert.equal((await pool.query("SELECT count(*)::int n FROM trip_itinerary_items")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM school_details WHERE jsonb_array_length(itinerary) > 0")).rows[0].n, 0);
   });
 });

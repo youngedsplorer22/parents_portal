@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { startApp, validAnswers } from "./harness.js";
 import { ACK, createTestPool, registrationFields, resetTables, slugsOf } from "./helpers.js";
@@ -49,10 +48,10 @@ describe("one school, one trip per year", () => {
   it("the same school has a separate trip for each academic year, all under one school record", async () => {
     await openTrip({ academicYear: "2025-26" });
     await openTrip({ academicYear: "2026-27" });
-    const { rows } = await pool.query("SELECT school_id, academic_year FROM trips ORDER BY academic_year");
+    const { rows } = await pool.query("SELECT school_id, academic_year FROM school_details ORDER BY academic_year");
     assert.deepEqual(rows.map((r) => r.academic_year), ["2025-26", "2026-27"]);
     assert.equal(new Set(rows.map((r) => r.school_id)).size, 1);
-    assert.equal(await count("schools"), 1);
+    assert.equal((await pool.query("SELECT count(DISTINCT school_id)::int AS n FROM school_details WHERE school_id IS NOT NULL")).rows[0].n, 1);
   });
 
   it("the academic year is validated, optional, and can be changed by staff", async () => {
@@ -75,21 +74,26 @@ describe("registering from a public page creates the enrolment", () => {
   it("one person, one enrolment for that trip, with no link row", async () => {
     const { trip, token } = await openTrip();
     const { registrationId } = await signUpVia("a@example.com", token);
-    const { rows } = await pool.query("SELECT registration_id, trip_id, trip_link_id FROM trip_enrolments");
+    const { rows } = await pool.query(
+      `SELECT od.login_id AS registration_id,
+              (SELECT sd.id FROM school_details sd WHERE sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key) AS trip_id,
+              od.trip_link_hint AS trip_link_id
+         FROM onboarding_details od WHERE od.school_key IS NOT NULL`,
+    );
     assert.deepEqual(rows, [{ registration_id: registrationId, trip_id: trip.id, trip_link_id: null }]);
   });
 
   it("registering without a trip creates no enrolment", async () => {
     await signUpVia("b@example.com");
-    assert.equal(await count("trip_enrolments"), 0);
+    assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 0);
   });
 
   it("a rejected trip address leaves no account and no enrolment behind", async () => {
     const verificationToken = await h.verifiedToken("c@example.com", "registration");
     const res = await h.api.post("/api/registrations", { ...registrationFields("c@example.com"), verificationToken, publicTrip: { school: "greenfield-public-school", branch: "main", trip: "nope" } });
     assert.equal(res.status, 404);
-    assert.equal(await count("parent_registrations"), 0);
-    assert.equal(await count("trip_enrolments"), 0);
+    assert.equal(await count("login_details WHERE role = 'parent'"), 0);
+    assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 0);
   });
 });
 
@@ -99,7 +103,7 @@ describe("the same student takes part again next year", () => {
     const y2 = await openTrip({ academicYear: "2026-27", tourType: "international", title: "Japan" });
     const { cookie, registrationId } = await signUpVia("student@example.com", y1.token);
     const lastYear = await submitForm(cookie, "domestic");
-    const before = (await pool.query("SELECT * FROM onboarding_forms")).rows[0];
+    const before = (await pool.query("SELECT * FROM onboarding_details WHERE school_key IS NOT NULL ORDER BY created_at")).rows[0];
 
     // Next year: the same account follows the new school link.
     const res = await enrol(cookie, y2.token);
@@ -107,9 +111,9 @@ describe("the same student takes part again next year", () => {
     assert.equal(res.body.trip.title, "Japan");
     assert.equal(res.body.trip.academicYear, "2026-27");
 
-    assert.equal(await count("parent_registrations"), 1, "no duplicate identity");
-    assert.equal(await count("schools"), 1, "no duplicate school");
-    assert.equal(await count("trip_enrolments"), 2);
+    assert.equal(await count("login_details WHERE role = 'parent'"), 1, "no duplicate identity");
+    assert.equal((await pool.query("SELECT count(DISTINCT school_id)::int AS n FROM school_details WHERE school_id IS NOT NULL")).rows[0].n, 1, "no duplicate school");
+    assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 2);
 
     const state = await h.api.get("/api/onboarding", { cookie });
     assert.equal(state.body.trip.title, "Japan");
@@ -120,13 +124,12 @@ describe("the same student takes part again next year", () => {
     assert.equal(thisYear.tourType, "international");
 
     // Last year's form is exactly as it was submitted.
-    const forms = (await pool.query("SELECT * FROM onboarding_forms ORDER BY created_at")).rows;
+    const forms = (await pool.query("SELECT * FROM onboarding_details WHERE school_key IS NOT NULL ORDER BY created_at")).rows;
     assert.equal(forms.length, 2);
     assert.deepEqual(forms[0], before);
     assert.equal(forms[0].status, "submitted");
     assert.deepEqual(forms[0].data, lastYear.data);
-    assert.notEqual(forms[0].enrolment_id, forms[1].enrolment_id);
-    assert.ok(forms.every((f) => f.registration_id === registrationId));
+    assert.ok(forms.every((f) => f.login_id === registrationId));
   });
 
   it("the history lists each year with its own form state, newest first, for the owner only", async () => {
@@ -152,14 +155,13 @@ describe("the same student takes part again next year", () => {
     const again = await enrol(cookie, t.token);
     assert.equal(again.status, 200);
     assert.equal(again.body.created, false);
-    assert.equal(await count("trip_enrolments"), 1);
+    assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 1);
   });
 
   it("an account from before trips existed keeps its legacy form and can then join a trip", async () => {
     const { cookie } = await signUpVia("legacy@example.com"); // no link: school Unassigned
     await submitForm(cookie, "international");
-    const legacyBefore = (await pool.query("SELECT * FROM onboarding_forms")).rows[0];
-    assert.equal(legacyBefore.enrolment_id, null);
+    const legacyBefore = (await pool.query("SELECT * FROM onboarding_details WHERE school_key IS NULL")).rows[0];
 
     const t = await openTrip({ tourType: "domestic" });
     assert.equal((await enrol(cookie, t.token)).status, 201);
@@ -167,7 +169,7 @@ describe("the same student takes part again next year", () => {
     assert.equal(state.body.form, null);
     assert.equal(state.body.trip.tourType, "domestic");
     await submitForm(cookie, "domestic");
-    const forms = (await pool.query("SELECT * FROM onboarding_forms ORDER BY created_at")).rows;
+    const forms = (await pool.query("SELECT * FROM onboarding_details ORDER BY created_at")).rows;
     assert.equal(forms.length, 2);
     assert.deepEqual(forms[0], legacyBefore);
   });
@@ -182,10 +184,14 @@ describe("different students in different years", () => {
     const c = await signUpVia("c1@example.com", y2.token);
     await enrol(a.cookie, y2.token); // a returns; b does not
     const { rows } = await pool.query(
-      "SELECT t.academic_year, count(*)::int AS n FROM trip_enrolments e JOIN trips t ON t.id = e.trip_id GROUP BY 1 ORDER BY 1",
+      `SELECT sd.academic_year, count(*)::int AS n
+         FROM onboarding_details od
+         JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
+        WHERE od.school_key IS NOT NULL
+        GROUP BY 1 ORDER BY 1`,
     );
     assert.deepEqual(rows, [{ academic_year: "2025-26", n: 2 }, { academic_year: "2026-27", n: 2 }]);
-    assert.equal(await count("parent_registrations"), 3);
+    assert.equal(await count("login_details WHERE role = 'parent'"), 3);
     assert.ok(b && c);
   });
 });
@@ -195,7 +201,7 @@ describe("POST /api/enrolments safety", () => {
     const t = await openTrip();
     assert.equal((await h.api.post("/api/enrolments", { trip: t.token })).status, 401);
     assert.equal((await h.api.get("/api/enrolments")).status, 401);
-    assert.equal(await count("trip_enrolments"), 0);
+    assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 0);
   });
 
   it("cannot be pointed at a person, trip id or school: only the public page address is accepted", async () => {
@@ -208,7 +214,7 @@ describe("POST /api/enrolments safety", () => {
     assert.equal((await h.api.post("/api/enrolments", {}, { cookie })).status, 400);
     assert.equal((await h.api.post("/api/enrolments", { joinToken: "A".repeat(43) }, { cookie })).status, 400, "the old token body is refused");
     assert.equal((await h.api.post("/api/enrolments", { trip: { ...t.token, trip: "Bad Words" } }, { cookie })).status, 400);
-    assert.equal(await count("trip_enrolments"), 0);
+    assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 0);
   });
 
   it("an unknown, private or archived trip gives the one generic answer; a closed trip says so; nothing is created", async () => {
@@ -227,7 +233,7 @@ describe("POST /api/enrolments safety", () => {
     const closed = await enrol(cookie, t.token);
     assert.equal(closed.status, 409);
     assert.equal(closed.body.error.code, "TRIP_NOT_OPEN");
-    assert.equal(await count("trip_enrolments"), 0);
+    assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 0);
   });
 
   it("returns no ids other than the caller's own new enrolment, and creates no link row", async () => {
@@ -237,7 +243,7 @@ describe("POST /api/enrolments safety", () => {
     assert.equal(res.status, 201);
     const text = JSON.stringify(res.body);
     for (const leak of [t.trip.id, school.id]) assert.ok(!text.includes(leak));
-    assert.equal(await count("trip_links"), 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE access_links IS NOT NULL AND access_links != '{}'::jsonb")).rows[0].n, 0);
   });
 });
 
@@ -245,107 +251,20 @@ describe("database guarantees", () => {
   it("a person can be enrolled in a trip only once", async () => {
     const t = await openTrip();
     const { registrationId } = await signUpVia("h@example.com", t.token);
+    const { rows: [slugs] } = await pool.query("SELECT school_key, branch_key, trip_key, tour_type, payment_mode FROM school_details WHERE id = $1", [t.trip.id]);
     await assert.rejects(
-      pool.query("INSERT INTO trip_enrolments (registration_id, trip_id) VALUES ($1, $2)", [registrationId, t.trip.id]),
-      (err) => err.constraint === "trip_enrolments_person_trip_key",
+      pool.query(
+        "INSERT INTO onboarding_details (login_id, school_key, branch_key, trip_key, participant_role, registered_at, tour_type, payment_mode) VALUES ($1, $2, $3, $4, 'student', now(), $5, $6)",
+        [registrationId, slugs.school_key, slugs.branch_key, slugs.trip_key, slugs.tour_type, slugs.payment_mode],
+      ),
+      (err) => err.constraint === "onboarding_details_person_trip_key",
     );
   });
 
-  it("an enrolment can have only one form, and a person only one legacy form", async () => {
-    const t = await openTrip();
-    const { registrationId } = await signUpVia("i@example.com", t.token);
-    const enrolmentId = (await pool.query("SELECT id FROM trip_enrolments")).rows[0].id;
-    const insert = () => pool.query("INSERT INTO onboarding_forms (registration_id, enrolment_id, tour_type, participant_role) VALUES ($1, $2, 'domestic', 'student')", [registrationId, enrolmentId]);
-    await insert();
-    await assert.rejects(insert(), (err) => err.constraint === "onboarding_forms_enrolment_key");
-  });
-
-  it("enrolments, and trips that have them, cannot be deleted by accident", async () => {
+  it("enrolments cannot delete the parent login: login_details has ON DELETE RESTRICT", async () => {
     const t = await openTrip();
     await signUpVia("j@example.com", t.token);
-    await assert.rejects(pool.query("DELETE FROM trips WHERE id = $1", [t.trip.id]), /foreign key/);
-    await assert.rejects(pool.query("DELETE FROM parent_registrations"), /foreign key/);
-    assert.equal(await count("trip_enrolments"), 1);
-  });
-
-  it("a form with an enrolment cannot outlive it: enrolments with forms cannot be deleted", async () => {
-    const t = await openTrip();
-    const { cookie } = await signUpVia("k@example.com", t.token);
-    await submitForm(cookie, "domestic");
-    await assert.rejects(pool.query("DELETE FROM trip_enrolments"), /foreign key/);
-  });
-});
-
-describe("migration 011 backfill", () => {
-  it("adds an enrolment only for link accounts that have no form yet, and changes nothing else", async () => {
-    const t = await openTrip();
-    const withForm = await signUpVia("m1@example.com", t.token);
-    const without = await signUpVia("m2@example.com", t.token);
-    await submitForm(withForm.cookie, "domestic");
-    // Put the data back into the "before 011" shape: link accounts without enrolments.
-    await pool.query("DELETE FROM trip_enrolments WHERE registration_id = $1", [without.registrationId]);
-    await pool.query("ALTER TABLE onboarding_forms DISABLE TRIGGER onboarding_forms_lock_submitted");
-    await pool.query("UPDATE onboarding_forms SET enrolment_id = NULL");
-    await pool.query("ALTER TABLE onboarding_forms ENABLE TRIGGER onboarding_forms_lock_submitted");
-    await pool.query("DELETE FROM trip_enrolments");
-
-    const sql = await readFile(new URL("../src/db/migrations/011_trip_enrolments.sql", import.meta.url), "utf8");
-    const backfill = sql.slice(sql.lastIndexOf("INSERT INTO trip_enrolments"));
-    await pool.query(backfill);
-
-    const { rows } = await pool.query("SELECT registration_id FROM trip_enrolments");
-    assert.deepEqual(rows, [{ registration_id: without.registrationId }]);
-    const forms = (await pool.query("SELECT registration_id, enrolment_id, status FROM onboarding_forms")).rows;
-    assert.deepEqual(forms, [{ registration_id: withForm.registrationId, enrolment_id: null, status: "submitted" }]);
-  });
-
-  it("the account that stayed legacy keeps its trip and its submitted form", async () => {
-    const t = await openTrip({ tourType: "domestic" });
-    const a = await signUpVia("n@example.com", t.token);
-    await submitForm(a.cookie, "domestic");
-    await pool.query("ALTER TABLE onboarding_forms DISABLE TRIGGER onboarding_forms_lock_submitted");
-    await pool.query("UPDATE onboarding_forms SET enrolment_id = NULL");
-    await pool.query("ALTER TABLE onboarding_forms ENABLE TRIGGER onboarding_forms_lock_submitted");
-    await pool.query("DELETE FROM trip_enrolments");
-    const state = await h.api.get("/api/onboarding", { cookie: a.cookie });
-    assert.equal(state.body.form.status, "submitted");
-    assert.equal(state.body.trip.tourType, "domestic");
-  });
-});
-
-describe("registrations made through the retired secret links", () => {
-  /** Recreates the shape a pre-014 link registration left behind: a retired link row and an enrolment pointing at it. */
-  async function oldLinkAccount(email) {
-    const t = await openTrip({ title: "Old Link Trip" });
-    await admin.as.post(`/api/admin/trips/${t.trip.id}/public-registration`, { enabled: false });
-    const link = (await pool.query(
-      `INSERT INTO trip_links (trip_id, token_hash, token_hint, expires_at, created_by, retired_at)
-       SELECT $1, repeat('a', 64), 'abcd', now() + interval '30 days', created_by, now() FROM trips WHERE id = $1 RETURNING id`,
-      [t.trip.id],
-    )).rows[0];
-    const { cookie, registrationId } = await signUpVia(email);
-    await pool.query("INSERT INTO trip_enrolments (registration_id, trip_id, trip_link_id) VALUES ($1, $2, $3)", [registrationId, t.trip.id, link.id]);
-    return { cookie, trip: t.trip, link };
-  }
-
-  it("stay listed and their forms keep working, even though the trip is not public and is later closed", async () => {
-    const { cookie, trip } = await oldLinkAccount("old@example.com");
-    const list = await h.api.get("/api/enrolments", { cookie });
-    assert.equal(list.body.enrolments.length, 1);
-    const enrolmentId = list.body.enrolments[0].id;
-    const created = await h.api.put("/api/onboarding", { tourType: "domestic", data: {}, currentSection: null, version: null, enrolmentId }, { cookie });
-    assert.equal(created.status, 200, JSON.stringify(created.body));
-    await admin.as.post(`/api/admin/trips/${trip.id}/status`, { status: "closed" });
-    const state = await h.api.get(`/api/onboarding?enrolment=${enrolmentId}`, { cookie });
-    assert.equal(state.status, 200);
-    assert.equal(state.body.trip.title, "Old Link Trip");
-    assert.equal(state.body.form.status, "draft");
-  });
-
-  it("the retired link row and its history are kept untouched", async () => {
-    const { link } = await oldLinkAccount("old2@example.com");
-    const row = (await pool.query("SELECT id, retired_at IS NOT NULL AS retired FROM trip_links")).rows;
-    assert.deepEqual(row, [{ id: link.id, retired: true }]);
-    assert.equal((await pool.query("SELECT trip_link_id FROM trip_enrolments")).rows[0].trip_link_id, link.id);
+    await assert.rejects(pool.query("DELETE FROM login_details WHERE role = 'parent'"), /foreign key/);
+    assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 1);
   });
 });

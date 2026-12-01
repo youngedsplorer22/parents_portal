@@ -29,7 +29,7 @@ describe("cross-role access attempts", () => {
       const res = m === "get" || m === "del" ? await alice.as[m](path) : await alice.as[m](path, body);
       assert.equal(res.status, 404, `${m} ${path}`);
     }
-    assert.equal((await pool.query("SELECT name FROM schools WHERE id = $1", [s.id])).rows[0].name, "Admin School");
+    assert.equal((await pool.query("SELECT school_name AS name FROM school_details WHERE school_id = $1 LIMIT 1", [s.id])).rows[0].name, "Admin School");
   });
 
   it("a parent session has no staff access at all (401), and a staff session has no parent access (401)", async () => {

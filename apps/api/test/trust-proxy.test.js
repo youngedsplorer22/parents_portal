@@ -61,7 +61,12 @@ describe("one trusted proxy (TRUST_PROXY_HOPS=1, Railway)", () => {
   it("the IP recorded for OTP sends is the proxy-reported client", async () => {
     const a = await open({ trustProxyHops: 1 });
     await a.api.post("/api/email-otp/send", { email: "p@example.com", purpose: "registration" }, { headers: { "x-forwarded-for": "6.6.6.6, 203.0.113.70" } });
-    const { rows } = await pool.query("SELECT request_ip AS ip FROM email_otps ORDER BY created_at DESC LIMIT 1");
+    const { rows } = await pool.query(
+      `SELECT p.value->>'request_ip' AS ip
+         FROM login_details ld, jsonb_each(COALESCE(ld.pending_otp, '{}'::jsonb)) p
+        WHERE p.key NOT LIKE '%_sends' AND p.value IS NOT NULL
+        ORDER BY (p.value->>'created_at')::timestamptz DESC LIMIT 1`,
+    );
     assert.equal(String(rows[0]?.ip), "203.0.113.70");
   });
 });

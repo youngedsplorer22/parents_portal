@@ -341,7 +341,11 @@ describe("registration OTP through the SMTP sender (stubbed transport, real Post
     assert.equal(err.status, 502);
     assert.ok(!JSON.stringify([err.message, err.details]).includes(PASSWORD));
 
-    const { rows } = await pool.query("SELECT invalidated_at FROM email_otps");
+    const { rows } = await pool.query(
+      `SELECT p.value->>'invalidated_at' AS invalidated_at
+         FROM login_details ld, jsonb_each(COALESCE(ld.pending_otp, '{}'::jsonb)) p
+        WHERE p.key NOT LIKE '%_sends' AND p.value IS NOT NULL`,
+    );
     assert.equal(rows.length, 1);
     assert.ok(rows[0].invalidated_at, "undelivered code must be invalidated");
     assert.ok(!log.lines.join(" ").match(/\d{6}/), "no OTP in logs");

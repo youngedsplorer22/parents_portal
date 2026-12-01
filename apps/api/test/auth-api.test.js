@@ -21,7 +21,7 @@ const sessionRows = async (email = EMAIL) => {
   return r?.sessions ?? [];
 };
 const tokenConsumed = async (purpose) =>
-  (await pool.query("SELECT consumed_at FROM email_verification_tokens WHERE purpose = $1", [purpose])).rows.map((r) => r.consumed_at !== null);
+  (await pool.query(`SELECT pending_otp->'${purpose}'->>'verification_token_consumed_at' AS consumed_at FROM login_details WHERE pending_otp->'${purpose}' IS NOT NULL`)).rows.map((r) => r.consumed_at !== null);
 
 describe("registration starts a session", () => {
   it("sets HttpOnly, SameSite=Strict cookies (access for /api, refresh for /api/auth), and never puts a token in the body", async () => {

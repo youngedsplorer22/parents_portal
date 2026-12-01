@@ -133,8 +133,8 @@ describe("IDs are never proof of identity, before or after renewal", () => {
     const vt = await h.verifiedToken("b@example.com", "registration");
     const b = pairOf(await h.api.post("/api/registrations", { ...registrationFields("b@example.com"), verificationToken: vt }));
     await h.api.put("/api/onboarding", { tourType: "domestic", data: validAnswers("domestic", "student"), currentSection: null, version: null, enrolmentId: "legacy" }, { cookie: b.access });
-    const bReg = (await pool.query("SELECT id FROM parent_registrations WHERE email_normalized = 'b@example.com'")).rows[0].id;
-    const bRow = () => pool.query("SELECT f.* FROM onboarding_forms f JOIN parent_registrations r ON r.id = f.registration_id WHERE r.email_normalized = 'b@example.com'").then((x) => x.rows);
+    const bReg = (await pool.query("SELECT id FROM login_details WHERE email_normalized = 'b@example.com' AND role = 'parent'")).rows[0].id;
+    const bRow = () => pool.query("SELECT od.* FROM onboarding_details od JOIN login_details ld ON ld.id = od.login_id WHERE ld.email_normalized = 'b@example.com'").then((x) => x.rows);
     const before = await bRow();
     const aNew = pairOf(await refresh(a.refresh));
     for (const q of [`?enrolment=${bReg}`, "?enrolment=00000000-0000-4000-8000-000000000000"]) {
@@ -153,7 +153,7 @@ describe("IDs are never proof of identity, before or after renewal", () => {
 
   it("a registration id or email in a header or the body is ignored: identity comes only from the access cookie", async () => {
     await parent("a@example.com");
-    const bReg = (await pool.query("SELECT id FROM parent_registrations")).rows[0].id;
+    const bReg = (await pool.query("SELECT id FROM login_details WHERE role = 'parent'")).rows[0].id;
     for (const headers of [{ "x-registration-id": bReg }, { authorization: `Bearer ${bReg}` }, { "x-user-email": "a@example.com" }]) {
       assert.equal((await h.api.get("/api/onboarding", { headers })).status, 401);
     }

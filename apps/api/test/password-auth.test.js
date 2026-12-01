@@ -140,7 +140,7 @@ describe("registration with a password", () => {
     assert.equal(cred.registration_id, registrationId);
     assert.match(cred.password_hash, /^scrypt\$/);
     const everything = JSON.stringify(
-      (await Promise.all(["parent_registrations", "email_otps", "email_verification_tokens"].map((t) => pool.query(`SELECT * FROM ${t}`)))).map((r) => r.rows)
+      (await Promise.all(["login_details"].map((t) => pool.query(`SELECT * FROM ${t}`)))).map((r) => r.rows)
         .concat([(await pool.query("SELECT sessions FROM login_details WHERE email_normalized = $1", [EMAIL])).rows]),
     );
     assert.ok(!everything.includes(TEST_PASSWORD), "the plain password is stored nowhere");
@@ -152,7 +152,7 @@ describe("registration with a password", () => {
 
   it("assigns no school from the client: the stored value is a fixed placeholder", async () => {
     await h.signUp(EMAIL);
-    const [row] = (await pool.query("SELECT school FROM parent_registrations")).rows;
+    const [row] = (await pool.query("SELECT legacy_school_name AS school FROM onboarding_details WHERE login_id = (SELECT id FROM login_details WHERE email_normalized = $1)", [EMAIL])).rows;
     assert.equal(row.school, "Unassigned");
   });
 
@@ -193,7 +193,7 @@ describe("registration with a password", () => {
     assert.equal(res.body.error.code, "VERIFICATION_REQUIRED");
     assert.equal((await h.api.post("/api/registrations", { ...base, verificationToken: "nope" })).status, 403);
     assert.equal((await credentialRows()).length, 0);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM parent_registrations")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n, 0);
   });
 
   it("is atomic: if saving the password fails, no account exists and the token is not spent", async () => {
@@ -204,8 +204,8 @@ describe("registration with a password", () => {
     });
     assert.equal(res.status, 500);
     assert.deepEqual(res.setCookie, []);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM parent_registrations")).rows[0].n, 0);
-    assert.equal((await pool.query("SELECT consumed_at FROM email_verification_tokens")).rows[0].consumed_at, null);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n, 0);
+    assert.equal((await pool.query(`SELECT pending_otp->'registration'->>'verification_token_consumed_at' AS consumed_at FROM login_details WHERE pending_otp->'registration'->>'verification_token_hash' IS NOT NULL`)).rows[0]?.consumed_at ?? null, null);
     assert.equal(await sessionCount(), 0);
   });
 });

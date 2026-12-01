@@ -88,7 +88,8 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
                   'student'
                 ) AS role
            FROM login_details ld
-          WHERE ld.email_normalized = $1 AND ld.disabled_at IS NULL AND ld.role = 'parent'`,
+          WHERE ld.email_normalized = $1 AND ld.disabled_at IS NULL AND ld.role = 'parent'
+            AND ld.email_verified_at IS NOT NULL`,
         [email],
       );
       if (!rows[0]) throw accountNotFoundError();
@@ -113,7 +114,8 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
                   'student'
                 ) AS role
            FROM login_details ld
-          WHERE ld.email_normalized = $1 AND ld.disabled_at IS NULL AND ld.role = 'parent'`,
+          WHERE ld.email_normalized = $1 AND ld.disabled_at IS NULL AND ld.role = 'parent'
+            AND ld.email_verified_at IS NOT NULL`,
         [email],
       );
       account = rows[0];

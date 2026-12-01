@@ -41,7 +41,6 @@ beforeEach(async () => {
   school = (await admin.as.post("/api/admin/schools", { name: "Test School" })).body.school;
   tripA = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Jaipur 2027", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
   tripB = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Goa 2027", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
-  await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
   const { rows: salesIds } = await pool.query("SELECT id FROM login_details WHERE role = 'sales' AND disabled_at IS NULL ORDER BY email_normalized");
   await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: salesIds.map((r) => r.id) });
 });
@@ -282,7 +281,6 @@ describe("Drive failure handling", () => {
     const sales2 = await h2.staffUser({ email: "sales2@example.com", role: "sales" });
     const school2 = (await admin2.as.post("/api/admin/schools", { name: "No Drive School" })).body.school;
     const trip2 = (await admin2.as.post(`/api/admin/schools/${school2.id}/trips`, { title: "Trip", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
-    await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [trip2.id]);
     const { rows: [s2row] } = await pool.query("SELECT id FROM login_details WHERE email_normalized = 'sales2@example.com' AND role != 'parent'");
     await syncSchoolDetails(pool, trip2.id, { isDeployed: true, salesIds: [s2row.id] });
 
@@ -312,7 +310,6 @@ describe("portal-key-based access", () => {
     salesC = await h2.staffUser({ email: "sales-c@example.com", role: "sales", name: "Sales C" });
     const school2 = (await admin2.as.post("/api/admin/schools", { name: "Portal Key School" })).body.school;
     tripC = (await admin2.as.post(`/api/admin/schools/${school2.id}/trips`, { title: "Jaipur 2027", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
-    await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripC.id]);
     const { rows: [sCrow] } = await pool.query("SELECT id FROM login_details WHERE email_normalized = 'sales-c@example.com' AND role != 'parent'");
     await syncSchoolDetails(pool, tripC.id, { isDeployed: true, salesIds: [sCrow.id] });
   });

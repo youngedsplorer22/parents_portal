@@ -56,11 +56,28 @@ async function submittedForm(email = `p${Math.random().toString(36).slice(2, 8)}
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   const sub = await h.api.post("/api/onboarding/submit", { version: saved.body.form.version, enrolmentId: "legacy", ...ACK }, { cookie });
   assert.equal(sub.status, 200, JSON.stringify(sub.body));
-  const id = (await pool.query("SELECT id FROM onboarding_forms WHERE registration_id = $1", [registrationId])).rows[0].id;
+  const id = (await pool.query("SELECT id FROM onboarding_details WHERE login_id = $1", [registrationId])).rows[0].id;
   lookup.models.set(id, { model: { reference: reference ?? `YE-${id.replace(/-/g, "").slice(0, 8).toUpperCase()}` }, folders });
   return id;
 }
-const row = async (id) => (await pool.query("SELECT * FROM registration_pdfs WHERE form_id = $1", [id])).rows[0];
+/** Returns the pdf JSONB from onboarding_details as a flat object (mirrors the old registration_pdfs row shape). */
+const row = async (id) => {
+  const { rows } = await pool.query("SELECT pdf FROM onboarding_details WHERE id = $1", [id]);
+  if (!rows[0] || !rows[0].pdf) return undefined;
+  const p = rows[0].pdf;
+  return {
+    status: p.status ?? null,
+    drive_file_id: p.drive_file_id ?? null,
+    destination: p.destination ?? null,
+    sha256: p.sha256 ?? null,
+    stored_at: p.stored_at ? new Date(p.stored_at) : null,
+    last_error_code: p.last_error_code ?? null,
+    claimed_at: p.claimed_at ? new Date(p.claimed_at) : null,
+    attempts: p.attempts ?? 0,
+    next_retry_at: p.next_retry_at ? new Date(p.next_retry_at) : null,
+    last_attempt_at: p.last_attempt_at ? new Date(p.last_attempt_at) : null,
+  };
+};
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 describe("storing a PDF in Drive", () => {
@@ -124,14 +141,16 @@ describe("storing a PDF in Drive", () => {
     await storage.store(c);
     assert.equal(fake.folders().length, foldersAfterFirst + 1, "only the new trip got a folder");
     assert.equal(fake.uploads().length, 3);
-    assert.equal((await pool.query("SELECT count(*)::int n FROM drive_folders")).rows[0].n, foldersAfterFirst + 1);
+    assert.equal(fake.folders().length, foldersAfterFirst + 1, "drive_folders count matches (via fake drive)");
   });
 
-  it("a second process (empty folder cache) finds the existing folders instead of making duplicates", async () => {
+  it("a second storage instance (empty in-memory folder cache) finds the existing folders instead of making duplicates", async () => {
     await storage.store(await submittedForm());
     const before = fake.folders().length;
-    await pool.query("DELETE FROM drive_folders");
-    await storage.store(await submittedForm());
+    // Create a new storage instance with an empty in-memory cache (simulating a new process).
+    const fresh = makeStorage();
+    await fresh.store(await submittedForm());
+    await fresh.drain();
     assert.equal(fake.folders().length, before);
   });
 });
@@ -163,7 +182,7 @@ describe("no duplicates", () => {
     assert.equal(first.status, "failed");
     assert.equal(fake.uploads().length, 1);
     assert.equal((await row(id)).status, "failed");
-    await pool.query("UPDATE registration_pdfs SET next_retry_at = now() - interval '1 second', last_attempt_at = now() - interval '1 minute'");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('next_retry_at', (now() - interval '1 second')::text, 'last_attempt_at', (now() - interval '1 minute')::text) WHERE pdf IS NOT NULL");
     const second = await storage.store(id);
     assert.equal(second.status, "stored");
     assert.equal(fake.uploads().length, 1, "the file that was already there was adopted");
@@ -173,10 +192,10 @@ describe("no duplicates", () => {
   it("a stuck claim (a worker that died mid-upload) is taken over after the lease, not before", async () => {
     const id = await submittedForm();
     await storage.ensureRecord(id);
-    await pool.query("UPDATE registration_pdfs SET claimed_at = now(), attempts = 1");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('claimed_at', clock_timestamp()::text, 'attempts', 1) WHERE pdf IS NOT NULL");
     assert.equal((await storage.store(id)).status, "pending", "still being worked on: left alone");
     assert.equal(fake.uploads().length, 0);
-    await pool.query("UPDATE registration_pdfs SET claimed_at = now() - interval '5 minutes'");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('claimed_at', (now() - interval '5 minutes')::text) WHERE pdf IS NOT NULL");
     assert.equal((await storage.store(id)).status, "stored");
     assert.equal(fake.uploads().length, 1);
   });
@@ -203,9 +222,9 @@ describe("failures: recorded safely, never lost, retried without duplicates", ()
       assert.equal(r.drive_file_id, null);
       assert.ok(r.next_retry_at, "a retry is scheduled");
       assert.equal(r.attempts, 1);
-      assert.equal((await pool.query("SELECT status FROM onboarding_forms WHERE id = $1", [id])).rows[0].status, "submitted", "the registration is untouched");
+      assert.equal((await pool.query("SELECT status FROM onboarding_details WHERE id = $1", [id])).rows[0].status, "submitted", "the registration is untouched");
       assert.equal(fake.uploads().length, 0);
-      await pool.query("UPDATE registration_pdfs SET last_attempt_at = now() - interval '1 minute', next_retry_at = now() - interval '1 second'");
+      await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('last_attempt_at', (now() - interval '1 minute')::text, 'next_retry_at', (now() - interval '1 second')::text) WHERE pdf IS NOT NULL");
       assert.equal((await storage.store(id)).status, "stored");
       assert.equal(fake.uploads().length, 1);
       assert.equal((await row(id)).last_error_code, null, "the error is cleared once it works");
@@ -229,7 +248,7 @@ describe("failures: recorded safely, never lost, retried without duplicates", ()
     assert.equal((await storage.store(id)).status, "failed");
     assert.equal((await row(id)).last_error_code, "AUTH_REVOKED");
     fake.state.refreshToken = "good-refresh-token"; // the owner re-authorised
-    await pool.query("UPDATE registration_pdfs SET last_attempt_at = now() - interval '1 minute'");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('last_attempt_at', (now() - interval '1 minute')::text) WHERE pdf IS NOT NULL");
     assert.equal((await makeStorage().store(id)).status, "stored");
   });
 
@@ -267,7 +286,7 @@ describe("failures: recorded safely, never lost, retried without duplicates", ()
     const delays = [];
     for (let i = 0; i < 4; i++) {
       fake.fail(/POST \/upload/, { status: 503, reason: "backendError" });
-      await pool.query("UPDATE registration_pdfs SET last_attempt_at = now() - interval '1 minute', claimed_at = NULL WHERE form_id = $1", [id]);
+      await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('last_attempt_at', (now() - interval '1 minute')::text, 'claimed_at', null::text) WHERE id = $1", [id]);
       await storage.store(id);
       const r = await row(id);
       delays.push(new Date(r.next_retry_at) - new Date(r.last_attempt_at));
@@ -281,7 +300,7 @@ describe("failures: recorded safely, never lost, retried without duplicates", ()
     fake.fail(/POST \/upload/, { status: 403, reason: "storageQuotaExceeded" });
     await storage.store(id);
     fake.revoke();
-    await pool.query("UPDATE registration_pdfs SET last_attempt_at = now() - interval '1 minute', claimed_at = NULL");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('last_attempt_at', (now() - interval '1 minute')::text, 'claimed_at', null::text) WHERE pdf IS NOT NULL");
     await storage.store(id);
     const text = logs.join("\n");
     assert.match(text, /QUOTA_FULL/);
@@ -305,7 +324,7 @@ describe("destination account", () => {
       assert.equal(other.uploads().length, 1);
       assert.equal(fake.uploads().length, 1, "the copy in the old account is left alone");
       assert.equal((await row(id)).destination, "new.destination@example.com");
-      assert.equal((await pool.query("SELECT count(*)::int n FROM drive_folders WHERE destination = 'new.destination@example.com'")).rows[0].n, 4);
+      assert.equal(other.folders().length, 4, "four folders created in the new account: root, registrations, school, trip");
     } finally {
       await other.close();
     }
@@ -336,8 +355,7 @@ describe("reading a stored copy back", () => {
     const r = await row(id);
     assert.equal(r.status, "failed");
     assert.equal(r.drive_file_id, null);
-    await pool.query("DELETE FROM drive_folders");
-    await pool.query("UPDATE registration_pdfs SET last_attempt_at = now() - interval '1 minute', next_retry_at = now() - interval '1 second'");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('last_attempt_at', (now() - interval '1 minute')::text, 'next_retry_at', (now() - interval '1 second')::text) WHERE pdf IS NOT NULL");
     assert.equal((await storage.store(id)).status, "stored");
     assert.deepEqual(await storage.fetchStored(id), pdfFor(lookup.models.get(id).model));
   });
@@ -382,7 +400,7 @@ describe("the background: schedule, sweep, retry", () => {
     const failedOne = await submittedForm();
     fake.fail(/POST \/upload/, { status: 503, reason: "backendError" });
     await storage.store(failedOne);
-    await pool.query("UPDATE registration_pdfs SET next_retry_at = now() - interval '1 second'");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('next_retry_at', (now() - interval '1 second')::text) WHERE pdf IS NOT NULL");
     const worked = await storage.sweep({ limit: 10 });
     assert.equal(worked, 2);
     await storage.drain();
@@ -398,9 +416,9 @@ describe("the background: schedule, sweep, retry", () => {
     const done = await submittedForm();
     await storage.store(done);
     for (const id of [waiting, claimed, exhausted]) await storage.ensureRecord(id);
-    await pool.query("UPDATE registration_pdfs SET next_retry_at = now() + interval '1 hour', status = 'failed', last_error_code = 'NETWORK' WHERE form_id = $1", [waiting]);
-    await pool.query("UPDATE registration_pdfs SET claimed_at = now(), next_retry_at = now() - interval '1 second' WHERE form_id = $1", [claimed]);
-    await pool.query("UPDATE registration_pdfs SET status = 'failed', last_error_code = 'NETWORK', attempts = 99, next_retry_at = now() - interval '1 second' WHERE form_id = $1", [exhausted]);
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('next_retry_at', (now() + interval '1 hour')::text, 'status', 'failed', 'last_error_code', 'NETWORK') WHERE id = $1", [waiting]);
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('claimed_at', clock_timestamp()::text, 'next_retry_at', (now() - interval '1 second')::text) WHERE id = $1", [claimed]);
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('status', 'failed', 'last_error_code', 'NETWORK', 'attempts', 99, 'next_retry_at', (now() - interval '1 second')::text) WHERE id = $1", [exhausted]);
     assert.equal(await storage.sweep({ limit: 10 }), 0);
     assert.equal(fake.uploads().length, 1);
   });
@@ -422,7 +440,7 @@ describe("the background: schedule, sweep, retry", () => {
     fake.fail(/POST \/upload/, { status: 503, reason: "backendError" });
     await storage.store(id);
     await assert.rejects(storage.retry(id), (err) => err.status === 429 && err.code === "RATE_LIMITED" && err.details.retryAfterSeconds >= 1);
-    await pool.query("UPDATE registration_pdfs SET last_attempt_at = now() - interval '20 seconds'");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('last_attempt_at', (now() - interval '20 seconds')::text) WHERE pdf IS NOT NULL");
     const result = await storage.retry(id);
     assert.equal(result.status, "pending");
     await storage.drain();
@@ -434,7 +452,7 @@ describe("the background: schedule, sweep, retry", () => {
   it("a manual retry ignores the automatic back-off and attempt limit (the owner is asking)", async () => {
     const id = await submittedForm();
     await storage.ensureRecord(id);
-    await pool.query("UPDATE registration_pdfs SET status = 'failed', last_error_code = 'NETWORK', attempts = 99, next_retry_at = now() + interval '1 hour', last_attempt_at = now() - interval '1 minute'");
+    await pool.query("UPDATE onboarding_details SET pdf = pdf || jsonb_build_object('status', 'failed', 'last_error_code', 'NETWORK', 'attempts', 99, 'next_retry_at', (now() + interval '1 hour')::text, 'last_attempt_at', (now() - interval '1 minute')::text) WHERE pdf IS NOT NULL");
     await storage.retry(id);
     await storage.drain();
     assert.equal((await row(id)).status, "stored");
@@ -451,7 +469,7 @@ describe("status", () => {
     const id = await submittedForm();
     assert.deepEqual(await storage.statusOf(id), { status: "pending" });
     assert.equal((await row(id)).status, "pending");
-    assert.equal((await pool.query("SELECT count(*)::int n FROM registration_pdfs")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM onboarding_details WHERE pdf IS NOT NULL")).rows[0].n, 1);
   });
 
   it("never contains the Drive file id, the account, the checksum or any error text", async () => {

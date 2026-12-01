@@ -22,10 +22,10 @@ async function insertSchoolDetails(pool, trip, { salesIds = [], isDeployed = fal
   // tour_type and payment_mode are inferred from the trip's publicPath template key.
   // We read them from the trips table to avoid hardcoding.
   const { rows: [t] } = await pool.query(
-    "SELECT t.tour_type, t.payment_mode, t.title, s.name AS school_name FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1",
-    [trip.id],
+    "SELECT tour_type, payment_mode, trip_title AS title, school_name FROM school_details WHERE trip_key = $1 LIMIT 1",
+    [tripKey],
   );
-  if (!t) throw new Error(`Trip ${trip.id} not found in DB`);
+  if (!t) throw new Error(`Trip ${tripKey} not found in DB`);
   const idsLiteral = salesIds.length ? `ARRAY[${salesIds.map((_, i) => `$${i + 7}`).join(",")}]::uuid[]` : "'{}'::uuid[]";
   const params = [schoolKey, branchKey, tripKey, t.school_name, t.title, isDeployed, ...salesIds];
   await pool.query(

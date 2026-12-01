@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { withTransaction } from "../../db/transaction.js";
 import { forbiddenError } from "../staff/errors.js";
 import { AppError } from "../email-otp/errors.js";
@@ -16,14 +16,14 @@ import { logoInvalidError } from "../catalog/errors.js";
 import { SINGLE_DOC_TYPES } from "./validation.js";
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const docView = (r) => ({
-  id: r.id,
-  tripId: r.trip_id,
-  documentType: r.document_type,
-  displayName: r.display_name,
-  mimeType: r.mime_type,
-  sizeBytes: r.size_bytes,
-  uploadedAt: r.uploaded_at,
+const docView = (tripId, d) => ({
+  id: d.id,
+  tripId,
+  documentType: d.document_type,
+  displayName: d.display_name,
+  mimeType: d.mime_type,
+  sizeBytes: d.size_bytes,
+  uploadedAt: d.uploaded_at,
 });
 
 const driveUnavailableError = () => new AppError(503, "DRIVE_NOT_CONFIGURED", "Document storage is not configured.");
@@ -49,16 +49,7 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
     const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $3" : "";
     const params = templateKey ? [tripId, actor.id, templateKey] : [tripId, actor.id];
     const { rows } = await q.query(
-      `SELECT 1
-         FROM trips t
-         JOIN schools s ON s.id = t.school_id
-         JOIN school_details sd
-           ON sd.school_key = s.slug
-          AND sd.branch_key = COALESCE(s.branch_slug, 'main')
-          AND sd.trip_key = t.slug
-        WHERE t.id = $1
-          AND $2 = ANY(sd.sales_assigned)
-          ${deploymentClause}`,
+      `SELECT 1 FROM school_details sd WHERE sd.id = $1 AND $2 = ANY(sd.sales_assigned) ${deploymentClause}`,
       params,
     );
     if (rows.length === 0) throw forbiddenError();
@@ -72,19 +63,22 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
     accountVerified = true;
   }
 
+  // In-memory folder cache: "${destination}/${folder_key}" → drive_folder_id
+  const folderCache = new Map();
+
   async function cachedFolderId({ key, name, parentId }) {
     const destination = drive.account;
-    const cached = await db.query("SELECT drive_folder_id FROM drive_folders WHERE destination = $1 AND folder_key = $2", [destination, key]);
-    if (cached.rows[0]) return cached.rows[0].drive_folder_id;
+    const cacheKey = `${destination}/${key}`;
+    if (folderCache.has(cacheKey)) return folderCache.get(cacheKey);
     const id = await drive.findOrCreateFolder(name, parentId, key);
-    await db.query("INSERT INTO drive_folders (destination, folder_key, drive_folder_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [destination, key, id]);
-    return (await db.query("SELECT drive_folder_id FROM drive_folders WHERE destination = $1 AND folder_key = $2", [destination, key])).rows[0].drive_folder_id;
+    folderCache.set(cacheKey, id);
+    return id;
   }
 
-  async function ensureTripFolder(schoolId, schoolName, schoolBranch, tripId, tripTitle, rootName) {
+  async function ensureTripFolder(schoolSlug, branchSlug, schoolName, schoolBranch, tripId, tripTitle) {
     const root = await cachedFolderId({ key: "root", name: folderName(rootName, "Young Edsplorer"), parentId: null });
     const docs = await cachedFolderId({ key: "td:docs", name: "Trip Documents", parentId: root });
-    const schoolKey = `td:school:${schoolId}`;
+    const schoolKey = `td:school:${schoolSlug}:${branchSlug}`;
     const schoolLabel = schoolBranch ? `${schoolName} · ${schoolBranch}` : schoolName;
     const school = await cachedFolderId({ key: schoolKey, name: folderName(schoolLabel, "School"), parentId: docs });
     return cachedFolderId({ key: `td:trip:${tripId}`, name: folderName(tripTitle, "Trip"), parentId: school });
@@ -93,11 +87,12 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
   // --- public API ------------------------------------------------------------------------------------------------
   async function listDocuments(actor, tripId, portalTemplateKey = null) {
     await authorizeTrip(db, actor, tripId, portalTemplateKey);
-    const { rows } = await db.query(
-      "SELECT * FROM trip_documents WHERE trip_id = $1 ORDER BY document_type, uploaded_at DESC, id",
-      [tripId],
+    const { rows } = await db.query("SELECT documents FROM school_details WHERE id = $1", [tripId]);
+    if (!rows[0]) return [];
+    const docs = (rows[0].documents ?? []).slice().sort((a, b) =>
+      a.document_type.localeCompare(b.document_type) || String(a.uploaded_at).localeCompare(String(b.uploaded_at)),
     );
-    return rows.map(docView);
+    return docs.map((d) => docView(tripId, d));
   }
 
   async function uploadDocument(actor, tripId, { type, displayName, mimeType, bytes }, portalTemplateKey = null) {
@@ -110,14 +105,14 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
     }
 
     const { rows: tripRows } = await db.query(
-      "SELECT t.title, s.id AS school_id, s.name AS school_name, s.branch AS school_branch FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1",
+      "SELECT trip_title, school_key, branch_key, school_name, branch_name FROM school_details WHERE id = $1",
       [tripId],
     );
     if (!tripRows[0]) throw forbiddenError();
-    const { title, school_id: schoolId, school_name: schoolName, school_branch: schoolBranch } = tripRows[0];
+    const { trip_title: title, school_key: schoolSlug, branch_key: branchSlug, school_name: schoolName, branch_name: schoolBranch } = tripRows[0];
 
     await verifyAccountOnce();
-    const folderId = await ensureTripFolder(schoolId, schoolName, schoolBranch, tripId, title, rootName);
+    const folderId = await ensureTripFolder(schoolSlug, branchSlug, schoolName, schoolBranch, tripId, title);
     const checksum = sha256(bytes);
 
     let driveFileId;
@@ -134,21 +129,42 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
       throw new AppError(503, "DRIVE_UPLOAD_FAILED", `Could not upload the document (${code}).`);
     }
 
+    const newDoc = {
+      id: randomUUID(),
+      document_type: type,
+      display_name: displayName,
+      mime_type: mimeType,
+      size_bytes: bytes.length,
+      drive_file_id: driveFileId,
+      drive_account: drive.account,
+      sha256: checksum,
+      uploaded_by_login_id: actor.id,
+      uploaded_at: new Date().toISOString(),
+    };
+
     let oldDriveFileId = null;
     const doc = await withTransaction(db, async (client) => {
       if (SINGLE_DOC_TYPES.has(type)) {
         const { rows } = await client.query(
-          "DELETE FROM trip_documents WHERE trip_id = $1 AND document_type = $2 RETURNING drive_file_id",
+          `SELECT d->>'drive_file_id' AS drive_file_id
+             FROM school_details, jsonb_array_elements(documents) d
+            WHERE id = $1 AND d->>'document_type' = $2`,
           [tripId, type],
         );
         if (rows[0]) oldDriveFileId = rows[0].drive_file_id;
+        await client.query(
+          `UPDATE school_details
+              SET documents = (SELECT COALESCE(jsonb_agg(d), '[]'::jsonb) FROM jsonb_array_elements(documents) d WHERE d->>'document_type' != $2),
+                  updated_at = clock_timestamp()
+            WHERE id = $1`,
+          [tripId, type],
+        );
       }
-      const { rows } = await client.query(
-        `INSERT INTO trip_documents (trip_id, document_type, display_name, mime_type, size_bytes, drive_file_id, drive_account, sha256, uploaded_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-        [tripId, type, displayName, mimeType, bytes.length, driveFileId, drive.account, checksum, actor.id],
+      await client.query(
+        `UPDATE school_details SET documents = documents || $2::jsonb, updated_at = clock_timestamp() WHERE id = $1`,
+        [tripId, JSON.stringify([newDoc])],
       );
-      return docView(rows[0]);
+      return docView(tripId, newDoc);
     });
 
     if (oldDriveFileId) {
@@ -164,13 +180,28 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
 
     if (typeof documentId !== "string" || !UUID.test(documentId)) throw documentNotFoundError();
 
-    const { rows } = await db.query(
-      "DELETE FROM trip_documents WHERE id = $1 AND trip_id = $2 RETURNING drive_file_id",
-      [documentId, tripId],
-    );
-    if (!rows[0]) throw documentNotFoundError();
+    let driveFileId = null;
+    await withTransaction(db, async (client) => {
+      const { rows } = await client.query(
+        `SELECT d->>'drive_file_id' AS drive_file_id
+           FROM school_details, jsonb_array_elements(documents) d
+          WHERE id = $1 AND d->>'id' = $2`,
+        [tripId, documentId],
+      );
+      if (!rows[0]) throw documentNotFoundError();
+      driveFileId = rows[0].drive_file_id;
+      await client.query(
+        `UPDATE school_details
+            SET documents = (SELECT COALESCE(jsonb_agg(d), '[]'::jsonb) FROM jsonb_array_elements(documents) d WHERE d->>'id' != $2),
+                updated_at = clock_timestamp()
+          WHERE id = $1`,
+        [tripId, documentId],
+      );
+    });
 
-    drive.deleteFile(rows[0].drive_file_id).catch(() => {});
+    if (driveFileId) {
+      drive.deleteFile(driveFileId).catch(() => {});
+    }
   }
 
   async function downloadDocument(actor, tripId, documentId, portalTemplateKey = null) {
@@ -180,8 +211,10 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
     if (typeof documentId !== "string" || !UUID.test(documentId)) throw documentNotFoundError();
 
     const { rows } = await db.query(
-      "SELECT drive_file_id, mime_type, display_name FROM trip_documents WHERE id = $1 AND trip_id = $2",
-      [documentId, tripId],
+      `SELECT d->>'drive_file_id' AS drive_file_id, d->>'mime_type' AS mime_type, d->>'display_name' AS display_name
+         FROM school_details, jsonb_array_elements(documents) d
+        WHERE id = $1 AND d->>'id' = $2`,
+      [tripId, documentId],
     );
     if (!rows[0]) throw documentNotFoundError();
 
@@ -198,17 +231,14 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
   async function getSchoolLogoInfo(actor, tripId, portalTemplateKey = null) {
     await authorizeTrip(db, actor, tripId, portalTemplateKey);
     const { rows } = await db.query(
-      `SELECT s.slug, s.branch_slug,
-              floor(extract(epoch FROM l.updated_at) * 1000)::bigint AS logo_version
-         FROM trips t
-         JOIN schools s ON s.id = t.school_id
-         LEFT JOIN school_logos l ON l.school_id = s.id
-        WHERE t.id = $1`,
+      `SELECT school_key, branch_key,
+              floor(extract(epoch FROM school_logo_updated_at) * 1000)::bigint AS logo_version
+         FROM school_details WHERE id = $1`,
       [tripId],
     );
     if (!rows[0]) return { logoUrl: null };
-    const { slug, branch_slug, logo_version } = rows[0];
-    return { logoUrl: buildLogoUrl(slug, branch_slug, logo_version) };
+    const { school_key, branch_key, logo_version } = rows[0];
+    return { logoUrl: buildLogoUrl(school_key, branch_key, logo_version) };
   }
 
   async function uploadSchoolLogo(actor, tripId, bytes, portalTemplateKey = null) {
@@ -217,27 +247,21 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
     if (!type) throw logoInvalidError("Upload a PNG, JPEG or WebP image.");
     if (bytes.length > LOGO_MAX_BYTES) throw logoInvalidError("The logo can be at most 512 KB.");
     const { rows: tripRows } = await db.query(
-      "SELECT t.school_id, s.slug, s.branch_slug FROM trips t JOIN schools s ON s.id = t.school_id WHERE t.id = $1",
+      "SELECT school_key, branch_key FROM school_details WHERE id = $1",
       [tripId],
     );
     if (!tripRows[0]) throw forbiddenError();
-    const { school_id: schoolId, slug, branch_slug: branchSlug } = tripRows[0];
+    const { school_key: slug, branch_key: branchSlug } = tripRows[0];
     let version;
     await withTransaction(db, async (client) => {
       await client.query(
-        `INSERT INTO school_logos (school_id, content_type, data, updated_by, updated_at) VALUES ($1, $2, $3, $4, clock_timestamp())
-         ON CONFLICT (school_id) DO UPDATE SET content_type = EXCLUDED.content_type, data = EXCLUDED.data,
-                                               updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
-        [schoolId, type, bytes, actor.id],
-      );
-      await client.query(
         `UPDATE school_details SET school_logo_data = $3, school_logo_type = $4, school_logo_updated_at = clock_timestamp(), updated_at = clock_timestamp()
           WHERE school_key = $1 AND branch_key = $2`,
-        [slug, branchSlug ?? "main", bytes, type],
+        [slug, branchSlug, bytes, type],
       );
       const { rows } = await client.query(
-        "SELECT floor(extract(epoch FROM updated_at) * 1000)::bigint AS v FROM school_logos WHERE school_id = $1",
-        [schoolId],
+        "SELECT floor(extract(epoch FROM school_logo_updated_at) * 1000)::bigint AS v FROM school_details WHERE school_key = $1 AND branch_key = $2 LIMIT 1",
+        [slug, branchSlug],
       );
       version = rows[0]?.v ?? null;
     });

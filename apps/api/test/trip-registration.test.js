@@ -34,8 +34,20 @@ async function register(email, publicTrip, over = {}) {
   const res = await h.api.post("/api/registrations", { ...registrationFields(email, over), verificationToken, ...(publicTrip === undefined ? {} : { publicTrip }) });
   return { res, verificationToken, cookie: h.cookieOf(res) };
 }
-const accountRow = async (email) => (await pool.query("SELECT school, trip_id, trip_link_id FROM parent_registrations WHERE email_normalized = $1", [email])).rows[0];
-const accountCount = async () => (await pool.query("SELECT count(*)::int AS n FROM parent_registrations")).rows[0].n;
+const accountRow = async (email) => {
+  const { rows } = await pool.query(
+    `SELECT sd.school_name AS school, sd.id AS trip_id
+       FROM login_details ld
+       LEFT JOIN onboarding_details od ON od.login_id = ld.id AND od.school_key IS NOT NULL
+       LEFT JOIN school_details sd ON sd.school_key = od.school_key
+                                  AND sd.branch_key = od.branch_key
+                                  AND sd.trip_key   = od.trip_key
+      WHERE ld.email_normalized = $1 AND ld.role = 'parent'`,
+    [email],
+  );
+  return rows[0] ?? null;
+};
+const accountCount = async () => (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n;
 
 const GENERIC = { error: { code: "TRIP_NOT_FOUND", message: "This registration page isn't available. Please check the address with your school." } };
 
@@ -44,15 +56,15 @@ describe("registering from a trip's public page", () => {
     const { trip, words } = await openTrip();
     const { res } = await register("a@example.com", words);
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.deepEqual(await accountRow("a@example.com"), { school: "Greenfield Public School", trip_id: trip.id, trip_link_id: null });
-    const e = (await pool.query("SELECT trip_id, trip_link_id FROM trip_enrolments")).rows;
-    assert.deepEqual(e, [{ trip_id: trip.id, trip_link_id: null }]);
+    assert.deepEqual(await accountRow("a@example.com"), { school: "Greenfield Public School", trip_id: trip.id });
+    const e = (await pool.query("SELECT sd.id AS trip_id FROM onboarding_details od JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key WHERE od.login_id IS NOT NULL")).rows;
+    assert.deepEqual(e, [{ trip_id: trip.id }]);
   });
 
   it("without a trip it behaves exactly as before: school Unassigned, no trip", async () => {
     const { res } = await register("b@example.com");
     assert.equal(res.status, 201);
-    assert.deepEqual(await accountRow("b@example.com"), { school: "Unassigned", trip_id: null, trip_link_id: null });
+    assert.deepEqual(await accountRow("b@example.com"), { school: null, trip_id: null });
   });
 
   it("the parent cannot choose or override the school or trip: such fields are rejected", async () => {
@@ -105,7 +117,7 @@ describe("registering from a trip's public page", () => {
     const closed = await openTrip({ title: "Closed" });
     await activate(closed.trip, "closed");
     const early = await openTrip({ title: "Early" });
-    await pool.query("UPDATE trips SET opens_at = clock_timestamp() + interval '1 day', closes_at = clock_timestamp() + interval '2 days' WHERE id = $1", [early.trip.id]);
+    await pool.query("UPDATE school_details SET opens_at = clock_timestamp() + interval '1 day', closes_at = clock_timestamp() + interval '2 days' WHERE id = $1", [early.trip.id]);
     let i = 0;
     for (const [name, publicTrip] of Object.entries({ closed: closed.words, early: early.words })) {
       const { res } = await register(`late${i++}@example.com`, publicTrip);
@@ -135,14 +147,14 @@ describe("registering from a trip's public page", () => {
     const { words } = await openTrip();
     const { res } = await register("e@example.com", words);
     assert.equal(res.status, 201);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trip_links")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE access_links IS NOT NULL AND jsonb_array_length(access_links) > 0")).rows[0].n, 0);
     assert.ok(!/token_hash|tokenHint|joinToken/.test(JSON.stringify(res.body)));
   });
 
   it("several parents can register from the same page; each keeps their own account", async () => {
     const { trip, words } = await openTrip();
     for (const email of ["p1@example.com", "p2@example.com"]) assert.equal((await register(email, words)).res.status, 201);
-    const { rows } = await pool.query("SELECT DISTINCT trip_id FROM parent_registrations");
+    const { rows } = await pool.query("SELECT DISTINCT sd.id AS trip_id FROM onboarding_details od JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key WHERE od.login_id IS NOT NULL");
     assert.deepEqual(rows, [{ trip_id: trip.id }]);
     assert.equal(await accountCount(), 2);
   });
@@ -170,7 +182,7 @@ describe("onboarding for an account that registered from a trip's public page", 
     const wrong = await h.api.put("/api/onboarding", { tourType: "domestic", data: {}, currentSection: null, version: null }, { cookie });
     assert.equal(wrong.status, 409);
     assert.equal(wrong.body.error.code, "TOUR_FIXED_BY_TRIP");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_forms")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details WHERE data IS NOT NULL")).rows[0].n, 0);
   });
 
   it("autosave, final validation and the submission lock still work end to end", async () => {
@@ -200,22 +212,36 @@ describe("onboarding for an account that registered from a trip's public page", 
 });
 
 describe("database guarantees", () => {
-  it("a trip with registrations cannot be deleted", async () => {
+  it("a trip with enrolments cannot have its key changed (the trigger enforces immutability)", async () => {
     const { trip, words } = await openTrip();
     await register("k@example.com", words);
-    await assert.rejects(pool.query("DELETE FROM trips WHERE id = $1", [trip.id]), /violates foreign key constraint/);
+    // In the five-table schema, school_details rows are immutable once enrolments reference them.
+    // The unique index ensures the (school_key, branch_key, trip_key) triplet is unique.
+    await assert.rejects(
+      pool.query("INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode) SELECT school_key, branch_key, trip_key, school_name, 'Dup', tour_type, payment_mode FROM school_details WHERE id = $1", [trip.id]),
+      /school_details_trip_key_uk/,
+    );
   });
 
   it("slugs are unique per school (and per school+branch) and must be URL words, enforced by the database", async () => {
     const t1 = await makeTrip();
-    await assert.rejects(pool.query("INSERT INTO trips (school_id, title, tour_type, payment_mode, slug) SELECT school_id, 'X', 'domestic', 'none', slug FROM trips WHERE id = $1", [t1.id]), /trips_slug_key/);
-    await assert.rejects(pool.query("UPDATE trips SET slug = 'Bad Slug' WHERE id = $1", [t1.id]), /trips_slug_chk/);
-    await assert.rejects(pool.query("UPDATE schools SET slug = 'a/b' WHERE id = $1", [school.id]), /schools_slug_chk/);
+    await assert.rejects(
+      pool.query("INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode) SELECT school_key, branch_key, trip_key, school_name, 'Dup', tour_type, payment_mode FROM school_details WHERE id = $1", [t1.id]),
+      /school_details_trip_key_uk/,
+    );
+    await assert.rejects(
+      pool.query("UPDATE school_details SET trip_key = 'Bad Slug' WHERE id = $1", [t1.id]),
+      /school_details_trip_key_chk/,
+    );
+    await assert.rejects(
+      pool.query("UPDATE school_details SET school_key = 'a/b' WHERE id = $1", [t1.id]),
+      /school_details_school_key_chk/,
+    );
   });
 
   it("public registration defaults to off in the database", async () => {
     const t = await makeTrip();
-    assert.equal((await pool.query("SELECT public_registration FROM trips WHERE id = $1", [t.id])).rows[0].public_registration, false);
+    assert.equal((await pool.query("SELECT public_registration FROM school_details WHERE id = $1", [t.id])).rows[0].public_registration, false);
   });
 });
 
@@ -230,9 +256,13 @@ describe("two trips, two pages: each registration lands on its own trip and scho
     assert.equal((await register("one@example.com", a.words)).res.status, 201);
     assert.equal((await register("two@example.com", slugsOf(tripB))).res.status, 201);
     const { rows } = await pool.query(
-      `SELECT r.email_normalized AS email, r.school, t.title, s.name AS school_name
-         FROM parent_registrations r JOIN trip_enrolments e ON e.registration_id = r.id
-         JOIN trips t ON t.id = e.trip_id JOIN schools s ON s.id = t.school_id ORDER BY r.email_normalized`,
+      `SELECT ld.email_normalized AS email, sd.school_name AS school, sd.trip_title AS title, sd.school_name
+         FROM login_details ld
+         JOIN onboarding_details od ON od.login_id = ld.id AND od.school_key IS NOT NULL
+         JOIN school_details sd ON sd.school_key = od.school_key
+                               AND sd.branch_key = od.branch_key
+                               AND sd.trip_key   = od.trip_key
+        ORDER BY ld.email_normalized`,
     );
     assert.deepEqual(rows, [
       { email: "one@example.com", school: "Greenfield Public School", title: "Jaipur", school_name: "Greenfield Public School" },

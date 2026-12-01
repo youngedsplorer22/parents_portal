@@ -39,7 +39,7 @@ describe("GET /api/enrolments/resume: which registration to open after a homepag
     await publicTrip("Jaipur"); // a public trip exists, but this parent didn't come from it
     const cookie = await parentVia("p@example.com");
     assert.deepEqual((await resume(cookie)).body, { status: "none" });
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trip_enrolments")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n, 0);
   });
 
   it("one: the parent's only trip registration, whether a draft or submitted", async () => {
@@ -47,7 +47,7 @@ describe("GET /api/enrolments/resume: which registration to open after a homepag
     const cookie = await parentVia("p@example.com", trip);
     const r = (await resume(cookie)).body;
     assert.equal(r.status, "one");
-    const enrolmentId = (await pool.query("SELECT id FROM trip_enrolments")).rows[0].id;
+    const enrolmentId = (await pool.query("SELECT id FROM onboarding_details")).rows[0].id;
     assert.equal(r.enrolmentId, enrolmentId);
     // submit it: still "one", the same registration
     const created = await h.api.put("/api/onboarding", { tourType: "domestic", data: validAnswers("domestic", "student"), currentSection: "review", version: null, enrolmentId }, { cookie });
@@ -66,10 +66,10 @@ describe("GET /api/enrolments/resume: which registration to open after a homepag
     const b = await publicTrip("Shimla");
     const cookie = await parentVia("p@example.com", a);
     await h.api.post("/api/enrolments", { trip: slugsOf(b) }, { cookie });
-    const before = (await pool.query("SELECT count(*)::int AS n FROM trip_enrolments")).rows[0].n;
+    const before = (await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n;
     // only the fact that there are several: no list of trips (the parent is asked to use their school's link)
     assert.deepEqual((await resume(cookie)).body, { status: "several" });
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trip_enrolments")).rows[0].n, before);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n, before);
   });
 
   it("only ever the caller's own registrations", async () => {
@@ -86,6 +86,6 @@ describe("GET /api/enrolments/resume: which registration to open after a homepag
     const second = await h.api.post("/api/enrolments", { trip: slugsOf(trip) }, { cookie });
     assert.deepEqual([first.status, first.body.created, second.status, second.body.created], [200, false, 200, false]);
     assert.equal(first.body.enrolmentId, second.body.enrolmentId);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM trip_enrolments")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n, 1);
   });
 });

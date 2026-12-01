@@ -35,7 +35,14 @@ after(() => pool.end());
 const item = (over = {}) => ({ dayNumber: 1, title: "Arrive in Jaipur", details: "Check in, Amer Fort in the evening.", ...over });
 const items = (who, trip) => who.as.get(`/api/admin/trips/${trip.id}/itinerary`);
 const add = (who, trip, body = item()) => who.as.post(`/api/admin/trips/${trip.id}/itinerary`, body);
-const count = async (table) => (await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
+const count = async (table) => {
+  if (table === "schools") return (await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int AS n FROM school_details")).rows[0].n;
+  if (table === "trips") return (await pool.query("SELECT count(*)::int AS n FROM school_details")).rows[0].n;
+  if (table === "parent_registrations") return (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n;
+  if (table === "trip_enrolments") return (await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n;
+  if (table === "trip_itinerary_items") return (await pool.query("SELECT COALESCE(SUM(jsonb_array_length(COALESCE(itinerary, '[]'::jsonb))), 0)::int AS n FROM school_details")).rows[0].n;
+  return (await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
+};
 
 describe("Sales may use only the itinerary routes: every other staff address does not exist (404)", () => {
   const refused = () => [
@@ -66,7 +73,7 @@ describe("Sales may use only the itinerary routes: every other staff address doe
       assert.equal(res.body.error.code, "NOT_FOUND");
     }
     assert.deepEqual(before, { schools: await count("schools"), trips: await count("trips"), staff: await countStaff() });
-    const [t] = (await pool.query("SELECT title, status, public_registration FROM trips WHERE id = $1", [tripA.id])).rows;
+    const [t] = (await pool.query("SELECT trip_title AS title, status, public_registration FROM school_details WHERE id = $1", [tripA.id])).rows;
     assert.deepEqual(t, { title: "Jaipur 2027", status: "draft", public_registration: false });
   });
 
@@ -87,7 +94,6 @@ describe("Sales may use only the itinerary routes: every other staff address doe
 
 describe("Sales reach only the deployment-configured trip", () => {
   beforeEach(async () => {
-    await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
     // Both Sales users are explicitly assigned to tripA; this is the new many-to-many authorization model.
     await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]] });
   });
@@ -109,14 +115,13 @@ describe("Sales reach only the deployment-configured trip", () => {
     assert.equal((await add(salesA, tripB)).status, 403);
     assert.equal((await items(salesA, { id: "00000000-0000-4000-8000-000000000000" })).status, 403, "unknown id: no hint whether a trip exists");
     assert.equal((await items(salesA, { id: "not-a-uuid" })).status, 403);
-    assert.equal((await pool.query("SELECT title FROM trip_itinerary_items WHERE id = $1", [own.id])).rows[0].title, "Arrive in Jaipur");
+    assert.equal((await pool.query("SELECT item->>'title' AS title FROM school_details, jsonb_array_elements(COALESCE(itinerary,'[]'::jsonb)) AS item WHERE id = $1 AND item->>'id' = $2", [tripA.id, own.id])).rows[0].title, "Arrive in Jaipur");
   });
 
 });
 
 describe("itinerary items", () => {
   beforeEach(async () => {
-    await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
     await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]] });
   });
 
@@ -133,7 +138,7 @@ describe("itinerary items", () => {
     assert.equal(edited.body.item.title, "Pushkar camel fair");
     assert.equal(edited.body.item.details, null);
     assert.equal(edited.body.item.dayNumber, 2, "fields not sent are kept");
-    const [row] = (await pool.query("SELECT created_by, updated_by FROM trip_itinerary_items WHERE id = $1", [a.body.item.id])).rows;
+    const [row] = (await pool.query("SELECT item->>'created_by_login_id' AS created_by, item->>'updated_by_login_id' AS updated_by FROM school_details, jsonb_array_elements(COALESCE(itinerary,'[]'::jsonb)) AS item WHERE id = $1 AND item->>'id' = $2", [tripA.id, a.body.item.id])).rows;
     assert.equal(row.created_by, ids["sales-a@example.com"]);
     assert.equal(row.updated_by, ids["sales-a@example.com"]);
     assert.equal(b.status, 201);
@@ -159,15 +164,16 @@ describe("itinerary items", () => {
   });
 
   it("an item is reachable only through its own trip: a Sales user cannot edit trip B's item through trip A's URL", async () => {
-    // Insert an item directly into tripB (tripB is not the deployment-configured trip, so its items cannot be touched via API)
-    const { rows } = await pool.query(
-      "INSERT INTO trip_itinerary_items (trip_id, day_number, title) VALUES ($1, 1, 'Arrive in Jaipur') RETURNING id",
-      [tripB.id],
+    // Insert an item directly into tripB's itinerary JSONB (tripB is not the deployment-configured trip, so its items cannot be touched via API)
+    const { rows: [{ uuid: itemId }] } = await pool.query("SELECT gen_random_uuid()::text AS uuid");
+    await pool.query(
+      `UPDATE school_details SET itinerary = COALESCE(itinerary, '[]'::jsonb) || $2::jsonb, updated_at = clock_timestamp() WHERE id = $1`,
+      [tripB.id, JSON.stringify([{ id: itemId, day_number: 1, title: "Arrive in Jaipur", position: 0, details: null, created_by_login_id: null, updated_by_login_id: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }])],
     );
-    const other = { id: rows[0].id };
+    const other = { id: itemId };
     const res = await salesA.as.patch(`/api/admin/trips/${tripA.id}/itinerary/${other.id}`, { title: "Cross-trip edit" });
     assert.equal(res.status, 404);
-    assert.equal((await pool.query("SELECT title FROM trip_itinerary_items WHERE id = $1", [other.id])).rows[0].title, "Arrive in Jaipur");
+    assert.equal((await pool.query("SELECT item->>'title' AS title FROM school_details, jsonb_array_elements(COALESCE(itinerary,'[]'::jsonb)) AS item WHERE id = $1 AND item->>'id' = $2", [tripB.id, other.id])).rows[0].title, "Arrive in Jaipur");
     assert.equal((await salesA.as.patch(`/api/admin/trips/${tripA.id}/itinerary/not-a-uuid`, { title: "x" })).status, 404);
   });
 
@@ -268,7 +274,7 @@ describe("portal bindings: a template accepts new registrations only for the tri
     const before = { regs: await count("parent_registrations"), enrol: await count("trip_enrolments"), trips: await count("trips"), schools: await count("schools") };
     assert.equal((await bind("domestic_none", tripA)).status, 200);
     assert.equal((await bind("domestic_none", second)).status, 200);
-    const [old] = (await pool.query("SELECT status, public_registration FROM trips WHERE id = $1", [tripA.id])).rows;
+    const [old] = (await pool.query("SELECT status, public_registration FROM school_details WHERE id = $1", [tripA.id])).rows;
     assert.deepEqual(old, { status: "closed", public_registration: false });
     assert.deepEqual(before, { regs: await count("parent_registrations"), enrol: await count("trip_enrolments"), trips: await count("trips"), schools: await count("schools") });
     assert.equal((await join(tripA)).status, 404, "its public page is off: the one generic 'not available' answer");
@@ -280,7 +286,7 @@ describe("portal bindings: a template accepts new registrations only for the tri
     await bind("domestic_none", second);
     const res = await register("sneaky@example.com", tripA);
     assert.ok([404, 409].includes(res.status));
-    assert.equal((await pool.query("SELECT count(*)::int n FROM parent_registrations WHERE email_normalized = 'sneaky@example.com'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_normalized = 'sneaky@example.com'")).rows[0].n, 0);
   });
 
   it("an already registered parent keeps their record after the template moves to another school's trip", async () => {
@@ -343,11 +349,11 @@ describe("PORTAL_BINDING_REQUIRED: production can refuse any template that has n
   it("when required, a sign-up with no trip at all is refused too (it would belong to no school), and nothing is created", async () => {
     await h.close();
     h = await startApp({ db: pool, staff: { requireBinding: true } });
-    const before = (await pool.query("SELECT count(*)::int n FROM parent_registrations")).rows[0].n;
+    const before = (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent'")).rows[0].n;
     const verificationToken = await h.verifiedToken("tripless@example.com", "registration");
     const res = await h.api.post("/api/registrations", { ...registrationFields("tripless@example.com"), verificationToken });
     assert.equal(res.status, 400);
     assert.equal(res.body.error.code, "TRIP_REQUIRED");
-    assert.equal((await pool.query("SELECT count(*)::int n FROM parent_registrations")).rows[0].n, before);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent'")).rows[0].n, before);
   });
 });
