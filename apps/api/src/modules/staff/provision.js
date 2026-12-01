@@ -24,6 +24,24 @@ function validate({ email, name, role, password }) {
   return { email: e.data, name: n };
 }
 
+/** Splits a display name into first_name / last_name. */
+function splitName(name) {
+  const [firstName, ...rest] = name.trim().split(/\s+/);
+  return { firstName, lastName: rest.join(" ") };
+}
+
+/** Revokes all active sessions for a login_details row (login_details.sessions JSONB). */
+const revokeAllSessions = (client, loginId, reason) =>
+  client.query(
+    `UPDATE login_details
+       SET sessions = (
+         SELECT COALESCE(jsonb_agg(CASE WHEN s->>'revoke_reason' IS NULL THEN s || jsonb_build_object('revoke_reason', $2::text) ELSE s END), '[]'::jsonb)
+         FROM jsonb_array_elements(sessions) s
+       ), updated_at = clock_timestamp()
+     WHERE id = $1`,
+    [loginId, reason],
+  );
+
 /**
  * Creates a SALES staff account. Used by the developer commands (scripts/ops.js, scripts/staff.js); there is no HTTP route
  * for it. This is the allowlist: only an account created here can ever sign in or set a password.
@@ -38,14 +56,15 @@ export async function createStaff(db, passwords, { email, name, role = "sales", 
   if (pending && password !== undefined) throw new ProvisionError("A pending account has no password: its owner sets it by email.");
   if (!pending && password === undefined) throw new ProvisionError("A password is required.");
   const hash = pending ? null : await passwords.hash(password);
+  const { firstName, lastName } = splitName(v.name);
 
   return withTransaction(db, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('staff-provisioning', 0))");
     try {
       const { rows } = await client.query(
-        `INSERT INTO staff_users (email_normalized, display_name, role, password_hash)
-         VALUES ($1, $2, $3, $4) RETURNING id`,
-        [v.email, v.name, role, hash],
+        `INSERT INTO login_details (email_normalized, role, first_name, last_name, password_hash)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+        [v.email, role, firstName, lastName, hash],
       );
       return { id: rows[0].id, email: v.email, role, pending };
     } catch (err) {
@@ -62,14 +81,12 @@ export async function setStaffDisabled(db, { email, disabled }) {
   return withTransaction(db, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('staff-provisioning', 0))");
     const { rows } = await client.query(
-      `UPDATE staff_users SET disabled_at = CASE WHEN $2 THEN COALESCE(disabled_at, clock_timestamp()) ELSE NULL END
-        WHERE email_normalized = $1 RETURNING id, role`,
+      `UPDATE login_details SET disabled_at = CASE WHEN $2 THEN COALESCE(disabled_at, clock_timestamp()) ELSE NULL END, updated_at = clock_timestamp()
+        WHERE email_normalized = $1 AND role NOT IN ('parent', 'system') RETURNING id, role`,
       [e.data, disabled],
     );
     if (!rows[0]) throw new ProvisionError("No staff account with that email.");
-    if (disabled) {
-      await client.query("UPDATE staff_sessions SET revoked_at = clock_timestamp() WHERE staff_id = $1 AND revoked_at IS NULL", [rows[0].id]);
-    }
+    if (disabled) await revokeAllSessions(client, rows[0].id, "deactivated");
     return { email: e.data, disabled };
   });
 }
@@ -83,11 +100,11 @@ export async function setStaffPassword(db, passwords, { email, password }) {
   const hash = await passwords.hash(password);
   return withTransaction(db, async (client) => {
     const { rows } = await client.query(
-      "UPDATE staff_users SET password_hash = $2, changed_at = clock_timestamp() WHERE email_normalized = $1 RETURNING id",
+      "UPDATE login_details SET password_hash = $2, updated_at = clock_timestamp() WHERE email_normalized = $1 AND role NOT IN ('parent', 'system') RETURNING id",
       [e.data, hash],
     );
     if (!rows[0]) throw new ProvisionError("No staff account with that email.");
-    await client.query("UPDATE staff_sessions SET revoked_at = clock_timestamp() WHERE staff_id = $1 AND revoked_at IS NULL", [rows[0].id]);
+    await revokeAllSessions(client, rows[0].id, "password_reset");
     return { email: e.data };
   });
 }
@@ -98,8 +115,8 @@ export async function setStaffPassword(db, passwords, { email, password }) {
  * Sales account, a school, a trip, a registration, a payment record, an itinerary, a PDF or a Google Drive record is never deleted.
  *
  * Deleted (apply):
- *  - the admin accounts (staff_users, role 'admin');
- *  - their sign-in sessions (staff_sessions: ON DELETE CASCADE);
+ *  - the admin accounts (staff_users, role 'admin'; login_details_role_chk does not allow 'admin');
+ *  - their sign-in sessions (staff_sessions rows via staff_users cascade);
  *  - their unused "set password" email codes and verification tokens (email_otps / email_verification_tokens, purpose
  *    'staff_password', for those addresses), and their sign-in attempt counters (staff_login_attempts);
  *  - the audit_log rows THEY wrote (staff_id or staff_email is theirs). audit_log is append-only (a trigger refuses UPDATE and
@@ -115,6 +132,7 @@ export async function setStaffPassword(db, passwords, { email, password }) {
 export async function removeAdminAccounts(db, { apply = false, actor }) {
   return withTransaction(db, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('staff-provisioning', 0))");
+    // Admin accounts are in staff_users (login_details_role_chk does not allow 'admin'). This function is a legacy cleanup only.
     const { rows: admins } = await client.query("SELECT id, email_normalized AS email FROM staff_users WHERE role = 'admin' ORDER BY created_at, id FOR UPDATE");
     const ids = admins.map((a) => a.id);
     const emails = admins.map((a) => a.email);
@@ -142,6 +160,7 @@ export async function removeAdminAccounts(db, { apply = false, actor }) {
     }
     await client.query("DELETE FROM audit_log WHERE staff_id = ANY($1) OR staff_email = ANY($2)", [ids, emails]);
     await client.query("ALTER TABLE audit_log ENABLE TRIGGER audit_log_no_update");
+    // staff_sessions cascade-deletes when staff_users rows are deleted.
     await client.query("DELETE FROM staff_users WHERE id = ANY($1) AND role = 'admin'", [ids]);
     await client.query(
       `INSERT INTO audit_log (staff_id, staff_email, action, entity_type, entity_id, details)

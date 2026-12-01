@@ -230,6 +230,11 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
                                                updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
         [schoolId, type, bytes, actor.id],
       );
+      await client.query(
+        `UPDATE school_details SET school_logo_data = $3, school_logo_type = $4, school_logo_updated_at = clock_timestamp(), updated_at = clock_timestamp()
+          WHERE school_key = $1 AND branch_key = $2`,
+        [slug, branchSlug ?? "main", bytes, type],
+      );
       const { rows } = await client.query(
         "SELECT floor(extract(epoch FROM updated_at) * 1000)::bigint AS v FROM school_logos WHERE school_id = $1",
         [schoolId],

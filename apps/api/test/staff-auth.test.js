@@ -23,7 +23,10 @@ after(() => pool.end());
 
 const ADMIN = "admin@example.com";
 const login = (email, password, app = h, opts) => app.api.post("/api/admin/auth/login", { email, password }, opts);
-const staffSessions = async () => (await pool.query("SELECT * FROM staff_sessions")).rows;
+const staffSessions = async (email = ADMIN) => {
+  const { rows: [r] } = await pool.query("SELECT sessions FROM login_details WHERE email_normalized = $1 AND role != 'parent'", [email]);
+  return r?.sessions ?? [];
+};
 
 describe("staff login", () => {
   beforeEach(async () => {
@@ -49,23 +52,25 @@ describe("staff login", () => {
     assert.match(res.setCookie[0], /; Secure/);
   });
 
-  it("stores only a hash of the token, in staff_sessions (never in auth_sessions)", async () => {
+  it("stores only a hash of the token, in login_details.sessions JSONB (never in auth_sessions)", async () => {
     const { cookie, refreshCookie } = await h.staffSignIn(ADMIN);
-    const [row] = await staffSessions();
-    assert.match(row.access_token_hash, /^[0-9a-f]{64}$/);
-    assert.equal(row.token_hash, null); // the old single-token column is no longer used for new sign-ins
-    const { rows: refreshRows } = await pool.query("SELECT token_hash FROM staff_refresh_tokens");
+    const [session] = await staffSessions();
+    assert.match(session.access_token_hash, /^[0-9a-f]{64}$/);
+    const refreshRows = session.refresh_tokens;
     assert.equal(refreshRows.length, 1);
     assert.match(refreshRows[0].token_hash, /^[0-9a-f]{64}$/);
-    const dump = JSON.stringify((await pool.query("SELECT * FROM staff_sessions, staff_refresh_tokens, staff_users, audit_log")).rows);
+    const dump = JSON.stringify([
+      (await pool.query("SELECT sessions FROM login_details WHERE email_normalized = $1", [ADMIN])).rows,
+      (await pool.query("SELECT * FROM audit_log")).rows,
+    ]);
     for (const c of [cookie, refreshCookie]) assert.ok(!dump.includes(c.split("=")[1]));
     assert.ok(!dump.includes(STAFF_PASSWORD));
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM auth_sessions")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.role = 'parent'")).rows[0].n, 0);
   });
 
   it("a wrong password, an unknown email and a disabled account all get the same answer", async () => {
     await h.makeStaff({ email: "off@example.com", role: "sales" });
-    await pool.query("UPDATE staff_users SET disabled_at = now() WHERE email_normalized = 'off@example.com'");
+    await pool.query("UPDATE login_details SET disabled_at = now() WHERE email_normalized = 'off@example.com'");
     const results = [
       await login(ADMIN, "wrong-password-here"),
       await login("nobody@example.com", STAFF_PASSWORD),
@@ -88,8 +93,12 @@ describe("staff login", () => {
 
     for (let i = 0; i < 4; i++) await login(ADMIN, "wrong-password-here");
     assert.equal((await login(ADMIN, STAFF_PASSWORD)).status, 200);
+    assert.equal(
+      (await pool.query("SELECT coalesce(jsonb_array_length(rate_limit_attempts), 0) AS n FROM login_details WHERE email_normalized = $1", [ADMIN])).rows[0]?.n ?? 0,
+      0,
+      "successful login clears rate_limit_attempts",
+    );
     for (let i = 0; i < 4; i++) assert.equal((await login(ADMIN, "wrong-password-here")).status, 401);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM password_login_attempts")).rows[0].n, 0, "parent limiter is separate");
   });
 
   it("locks out after 5 wrong passwords even for the right one, with Retry-After", async () => {
@@ -133,16 +142,16 @@ describe("staff sessions", () => {
       assert.equal((await session(`${name}=` + "x".repeat(43))).status, 401);
       assert.equal((await session(`${name}=short`)).status, 401);
     }
-    await pool.query("UPDATE staff_sessions SET expires_at = clock_timestamp() - interval '1 second', created_at = created_at - interval '1 hour'");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('access_expires_at', (now() - interval '1 second')::text, 'expires_at', (now() - interval '1 second')::text)) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = $1`, [ADMIN]);
     assert.equal((await session()).status, 401);
   });
 
   it("stops working the moment the account is disabled, and while disabled cannot sign in", async () => {
-    await pool.query("UPDATE staff_users SET disabled_at = now()");
+    await pool.query("UPDATE login_details SET disabled_at = now() WHERE email_normalized = $1", [ADMIN]);
     assert.equal((await session()).status, 401);
     assert.equal((await h.api.get("/api/admin/itinerary/trips", { cookie })).status, 401);
     assert.equal((await login(ADMIN, STAFF_PASSWORD)).status, 401);
-    await pool.query("UPDATE staff_users SET disabled_at = NULL");
+    await pool.query("UPDATE login_details SET disabled_at = NULL WHERE email_normalized = $1", [ADMIN]);
     assert.equal((await login(ADMIN, STAFF_PASSWORD)).status, 200);
   });
 
@@ -151,7 +160,7 @@ describe("staff sessions", () => {
     assert.equal(out.status, 200);
     for (const name of ["pp_staff_access", "pp_staff_refresh", "pp_staff_session"]) assert.ok(out.setCookie.some((c) => c.startsWith(`${name}=; Max-Age=0`)), name);
     assert.equal((await session()).status, 401);
-    assert.equal((await staffSessions())[0].revoked_at !== null, true);
+    assert.equal((await staffSessions())[0].revoke_reason !== null, true);
   });
 
   it("logout without a session still answers 200 and clears the cookie", async () => {
@@ -223,7 +232,7 @@ describe("no public way to create staff, and write protections", () => {
     // Not even /api/admin/staff exists any more: Sales people are added only by the developer command (scripts/ops.js).
     const made = await as.post("/api/admin/staff", { name: "Evil", email: "evil@example.com", role: "sales" });
     assert.equal(made.status, 404);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM staff_users")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role NOT IN ('parent', 'system')")).rows[0].n, 1);
   });
 
   it("every staff route needs a staff session", async () => {
@@ -249,10 +258,10 @@ describe("no public way to create staff, and write protections", () => {
     const trip = (await pool.query("INSERT INTO trips (school_id, title, tour_type, payment_mode, slug) VALUES ($1, 'T', 'domestic', 'none', 't') RETURNING id", [school])).rows[0].id;
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [trip]);
     // The trip was inserted directly (bypassing dual-write), so create school_details manually.
-    const { rows: [adminRow] } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = $1", [ADMIN]);
+    const { rows: [adminRow] } = await pool.query("SELECT id FROM login_details WHERE email_normalized = $1 AND role != 'parent'", [ADMIN]);
     await pool.query(
-      `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, template_key, is_deployed, sales_assigned)
-       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', 'domestic_none', true, ARRAY[$1]::uuid[])`,
+      `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, is_deployed, sales_assigned)
+       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', true, ARRAY[$1]::uuid[])`,
       [adminRow.id],
     );
     const bad = await as.post(`/api/admin/trips/${trip}/itinerary`, { dayNumber: 1, title: "Cross site" }, { headers: { origin: "https://evil.example" } });

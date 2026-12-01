@@ -16,7 +16,10 @@ after(async () => {
   await pool.end();
 });
 
-const sessionRows = async () => (await pool.query("SELECT * FROM auth_sessions")).rows;
+const sessionRows = async (email = EMAIL) => {
+  const { rows: [r] } = await pool.query("SELECT sessions FROM login_details WHERE email_normalized = $1", [email]);
+  return r?.sessions ?? [];
+};
 const tokenConsumed = async (purpose) =>
   (await pool.query("SELECT consumed_at FROM email_verification_tokens WHERE purpose = $1", [purpose])).rows.map((r) => r.consumed_at !== null);
 
@@ -37,13 +40,15 @@ describe("registration starts a session", () => {
 
   it("stores only hashes of the access and refresh tokens", async () => {
     const { cookie, refreshCookie } = await h.signUp(EMAIL);
-    const [row] = await sessionRows();
-    assert.match(row.access_token_hash, /^[0-9a-f]{64}$/);
-    assert.equal(row.token_hash, null); // the old single-token column is no longer used for new sign-ins
-    const { rows: refreshRows } = await pool.query("SELECT token_hash FROM auth_refresh_tokens");
+    const [session] = await sessionRows();
+    assert.match(session.access_token_hash, /^[0-9a-f]{64}$/);
+    const refreshRows = session.refresh_tokens;
     assert.equal(refreshRows.length, 1);
     assert.match(refreshRows[0].token_hash, /^[0-9a-f]{64}$/);
-    const everything = JSON.stringify((await pool.query("SELECT * FROM auth_sessions, auth_refresh_tokens, parent_registrations")).rows);
+    const everything = JSON.stringify([
+      (await pool.query("SELECT sessions FROM login_details WHERE email_normalized = $1", [EMAIL])).rows,
+      (await pool.query("SELECT * FROM parent_registrations WHERE email_normalized = $1", [EMAIL])).rows,
+    ]);
     for (const c of [cookie, refreshCookie]) assert.ok(!everything.includes(c.split("=")[1]));
   });
 
@@ -96,7 +101,7 @@ describe("GET /api/auth/session", () => {
 
   it("rejects an expired session and a revoked one", async () => {
     const { cookie } = await h.signUp(EMAIL);
-    await pool.query("UPDATE auth_sessions SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 second'");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('access_expires_at', (now() - interval '1 second')::text, 'expires_at', (now() - interval '1 second')::text)) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = $1`, [EMAIL]);
     assert.equal((await h.api.get("/api/auth/session", { cookie })).status, 401);
   });
 });
@@ -176,13 +181,13 @@ describe("login with an email code", () => {
   it("a database failure while logging in leaves the token unspent", async () => {
     await h.signUp(EMAIL);
     const token = await h.verifiedToken(EMAIL, "login");
-    await pool.query("ALTER TABLE auth_sessions ADD CONSTRAINT zz_block CHECK (false) NOT VALID");
+    await pool.query("ALTER TABLE login_details ADD CONSTRAINT zz_block CHECK (false) NOT VALID");
     try {
       const res = await h.api.post("/api/auth/login", { email: EMAIL, verificationToken: token });
       assert.equal(res.status, 500);
       assert.deepEqual(res.setCookie, []);
     } finally {
-      await pool.query("ALTER TABLE auth_sessions DROP CONSTRAINT zz_block");
+      await pool.query("ALTER TABLE login_details DROP CONSTRAINT zz_block");
     }
     assert.deepEqual(await tokenConsumed("login"), [false]);
     assert.equal((await h.api.post("/api/auth/login", { email: EMAIL, verificationToken: token })).status, 200);

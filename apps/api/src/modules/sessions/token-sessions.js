@@ -1,25 +1,32 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { withTransaction } from "../../db/transaction.js";
 
 /**
- * Sign-ins with a short-lived ACCESS token and a one-time-use REFRESH token. Used by both parent and staff sign-in, each
- * with its own tables, hash domain and policy.
+ * Sign-ins stored as a JSONB array in login_details.sessions (five-table schema).
  *
- * Both tokens are 32 random bytes (base64url), opaque, and only their keyed hashes (HMAC-SHA256, in separate "access"
- * and "refresh" domains) are stored. The access token is checked against PostgreSQL on every request rather than being
- * a signed JWT, on purpose: logout, password reset, deactivation and replay detection then take effect immediately, and
- * there is no signing key to leak. A sign-in (a "session family") is one row in the sessions table:
+ * Each session object in the array:
+ *   {id, access_token_hash, access_expires_at, idle_expires_at,
+ *    expires_at, revoke_reason, created_at,
+ *    refresh_tokens: [{id, hash, expires_at, used_at}]}
  *
- *   access token   ~15 min; replaced on every refresh, so only the newest one works.
- *   refresh token  one use only. A refresh spends it and issues a new pair. It expires after the INACTIVITY limit.
- *   sign-in        ends at its ABSOLUTE limit (expires_at), which no refresh ever moves; or earlier when revoked.
+ * GIN index on login_details.sessions supports:
+ *   WHERE sessions @> '[{"access_token_hash":"<hex>"}]'
+ *   WHERE sessions @> '[{"refresh_tokens":[{"token_hash":"<hex>"}]}]'
  *
- * Replay: presenting a spent refresh token again revokes the whole sign-in (whoever holds the newest tokens is signed
- * out too), except within a few seconds of it being spent, which is what two tabs refreshing at the same moment look
- * like. That case is answered "race" and issues NOTHING, so it gives an attacker no new token either.
+ * Both parent (domain "session-token-v1") and staff (domain "staff-session-token-v1")
+ * sessions are stored in login_details.sessions. HMAC domain-separation ensures a
+ * token from one domain is never accepted in the other.
+ *
+ * Session lifecycle:
+ *   access token   ~15 min; replaced on every refresh.
+ *   refresh token  one use only; expires at the inactivity deadline.
+ *   sign-in        ends at the absolute limit or on explicit revocation.
+ *
+ * Replay: a spent refresh token re-presented outside the grace window revokes the
+ * whole sign-in; inside the grace window it returns "race" and issues nothing.
  */
 
-const TABLES = {
+const KNOWN = {
   auth_sessions: { refresh: "auth_refresh_tokens", owner: "registration_id" },
   staff_sessions: { refresh: "staff_refresh_tokens", owner: "staff_id" },
 };
@@ -38,127 +45,191 @@ function checkPolicy(p) {
 }
 
 export function createTokenSessions({ db, secret, domain, sessions, refreshTokens, owner, policy }) {
-  const t = TABLES[sessions];
-  if (!t || t.refresh !== refreshTokens || t.owner !== owner) throw new Error("unknown session tables"); // fixed internal names only
+  const t = KNOWN[sessions];
+  if (!t || t.refresh !== refreshTokens || t.owner !== owner) throw new Error("unknown session tables");
   checkPolicy(policy);
+
   const hash = (kind, token) => createHmac("sha256", secret).update(`${domain}:${kind}:${token}`).digest("hex");
-  /** The hash of a long-lived token from before access/refresh tokens existed (their original format). */
   const legacyHashOf = (token) => (okToken(token) ? createHmac("sha256", secret).update(`${domain}:${token}`).digest("hex") : null);
 
-  /** Issues a fresh access + refresh pair for a sign-in, inside the caller's transaction. */
-  async function issue(q, sessionId) {
+  function tokenPair(nowMs, absExpMs) {
     const access = newToken();
     const refresh = newToken();
-    const { rows } = await q.query(
-      `UPDATE ${sessions}
-          SET access_token_hash = $2,
-              access_expires_at = LEAST(clock_timestamp() + make_interval(secs => $3), expires_at),
-              idle_expires_at   = LEAST(clock_timestamp() + make_interval(secs => $4), expires_at)
-        WHERE id = $1
-        RETURNING extract(epoch FROM access_expires_at - clock_timestamp()) AS access_left,
-                  extract(epoch FROM idle_expires_at - clock_timestamp()) AS idle_left`,
-      [sessionId, hash("access", access), policy.accessTtlSeconds, policy.idleTimeoutSeconds],
-    );
-    await q.query(
-      `INSERT INTO ${refreshTokens} (session_id, token_hash, expires_at)
-       SELECT id, $2, idle_expires_at FROM ${sessions} WHERE id = $1`,
-      [sessionId, hash("refresh", refresh)],
-    );
-    const left = (v, cap) => Math.max(1, Math.min(cap, Math.ceil(Number(v))));
+    const accessHash = hash("access", access);
+    const refreshHash = hash("refresh", refresh);
+    const accessExpMs = Math.min(nowMs + policy.accessTtlSeconds * 1000, absExpMs);
+    const idleExpMs = Math.min(nowMs + policy.idleTimeoutSeconds * 1000, absExpMs);
+    const left = (ms, cap) => Math.max(1, Math.min(cap, Math.ceil((ms - nowMs) / 1000)));
     return {
-      access: { token: access, maxAgeSeconds: left(rows[0].access_left, policy.accessTtlSeconds) },
-      refresh: { token: refresh, maxAgeSeconds: left(rows[0].idle_left, policy.idleTimeoutSeconds) },
+      accessHash, refreshHash,
+      access: { token: access, maxAgeSeconds: left(accessExpMs, policy.accessTtlSeconds) },
+      refresh: { token: refresh, maxAgeSeconds: left(idleExpMs, policy.idleTimeoutSeconds) },
+      accessExpiresAt: new Date(accessExpMs).toISOString(),
+      idleExpiresAt: new Date(idleExpMs).toISOString(),
+      refreshExpiresAt: new Date(idleExpMs).toISOString(),
     };
   }
 
-  /** A new sign-in for `ownerId`, inside the caller's transaction. -> { sessionId, access, refresh } */
-  async function createIn(q, ownerId) {
-    const { rows } = await q.query(
-      `INSERT INTO ${sessions} (${owner}, expires_at) VALUES ($1, now() + make_interval(secs => $2)) RETURNING id`,
-      [ownerId, policy.absoluteTtlSeconds],
+  async function createIn(q, loginId) {
+    const { rows: timeRows } = await q.query("SELECT clock_timestamp() AS now");
+    const now = new Date(timeRows[0].now);
+    const nowMs = now.getTime();
+    const absExpMs = nowMs + policy.absoluteTtlSeconds * 1000;
+    const tokens = tokenPair(nowMs, absExpMs);
+    const sessionId = randomUUID();
+
+    const sessionObj = {
+      id: sessionId,
+      access_token_hash: tokens.accessHash,
+      access_expires_at: tokens.accessExpiresAt,
+      idle_expires_at: tokens.idleExpiresAt,
+      expires_at: new Date(absExpMs).toISOString(),
+      revoke_reason: null,
+      created_at: now.toISOString(),
+      refresh_tokens: [{ id: randomUUID(), token_hash: tokens.refreshHash, expires_at: tokens.refreshExpiresAt, used_at: null }],
+    };
+
+    await q.query(
+      "UPDATE login_details SET sessions = sessions || $2::jsonb, updated_at = clock_timestamp() WHERE id = $1",
+      [loginId, JSON.stringify([sessionObj])],
     );
-    return { sessionId: rows[0].id, ...(await issue(q, rows[0].id)) };
+    return { sessionId, access: tokens.access, refresh: tokens.refresh };
   }
 
-  /** The sign-in an access token belongs to, if the token is current: { sessionId, ownerId } or null. */
   async function sessionForAccess(q, token) {
     if (!okToken(token)) return null;
+    const accessHash = hash("access", token);
     const { rows } = await q.query(
-      `SELECT id, ${owner} AS owner_id FROM ${sessions}
-        WHERE access_token_hash = $1 AND access_expires_at > clock_timestamp()
-          AND revoked_at IS NULL AND expires_at > clock_timestamp()`,
-      [hash("access", token)],
+      "SELECT id, sessions FROM login_details WHERE sessions @> jsonb_build_array(jsonb_build_object('access_token_hash', $1::text)) AND disabled_at IS NULL",
+      [accessHash],
     );
-    return rows[0] ? { sessionId: rows[0].id, ownerId: rows[0].owner_id } : null;
+    if (!rows[0]) return null;
+    const now = Date.now();
+    const session = rows[0].sessions.find(
+      (s) => s.access_token_hash === accessHash && !s.revoke_reason && new Date(s.access_expires_at).getTime() > now && new Date(s.expires_at).getTime() > now,
+    );
+    return session ? { sessionId: session.id, ownerId: rows[0].id } : null;
   }
 
-  /**
-   * Exchanges a refresh token for a new pair. ->
-   *   { status: "ok", sessionId, ownerId, access, refresh }
-   *   { status: "race" }     spent a moment ago by a simultaneous request: nothing issued, nothing revoked
-   *   { status: "reused", sessionId, ownerId }   spent earlier: replay, the whole sign-in is now revoked
-   *   { status: "expired" }  inactivity or absolute limit reached, or the sign-in was revoked
-   *   { status: "invalid" }  not a refresh token we issued
-   */
   async function refresh(token) {
     if (!okToken(token)) return { status: "invalid" };
-    return withTransaction(db, async (q) => {
-      // Locks the token row (and its sign-in), so simultaneous refreshes with one token are handled one at a time.
-      const { rows } = await q.query(
-        `SELECT rt.id, rt.used_at, s.id AS session_id, s.${owner} AS owner_id,
-                (rt.used_at IS NOT NULL AND rt.used_at > clock_timestamp() - make_interval(secs => $2)) AS in_grace,
-                (rt.expires_at <= clock_timestamp()) AS token_expired,
-                (s.revoked_at IS NOT NULL OR s.expires_at <= clock_timestamp()) AS session_over
-           FROM ${refreshTokens} rt JOIN ${sessions} s ON s.id = rt.session_id
-          WHERE rt.token_hash = $1
-          FOR UPDATE OF rt, s`,
-        [hash("refresh", token), policy.reuseGraceSeconds],
-      );
-      const r = rows[0];
-      if (!r) return { status: "invalid" };
-      if (r.session_over) return { status: "expired" };
-      if (r.used_at) {
-        if (r.in_grace) return { status: "race" };
-        await q.query(
-          `UPDATE ${sessions} SET revoked_at = clock_timestamp(), revoke_reason = 'refresh_reuse' WHERE id = $1 AND revoked_at IS NULL`,
-          [r.session_id],
-        );
-        return { status: "reused", sessionId: r.session_id, ownerId: r.owner_id };
-      }
-      if (r.token_expired) return { status: "expired" };
-      await q.query(`UPDATE ${refreshTokens} SET used_at = clock_timestamp() WHERE id = $1`, [r.id]);
-      return { status: "ok", sessionId: r.session_id, ownerId: r.owner_id, ...(await issue(q, r.session_id)) };
-    });
-  }
-
-  /** A sign-in from before this change (one long-lived token): exchanged ONCE for a pair; the old token is retired. */
-  async function upgradeLegacy(legacyHash) {
-    if (typeof legacyHash !== "string" || !/^[0-9a-f]{64}$/.test(legacyHash)) return { status: "invalid" };
+    const refreshHash = hash("refresh", token);
     return withTransaction(db, async (q) => {
       const { rows } = await q.query(
-        `SELECT id, ${owner} AS owner_id FROM ${sessions}
-          WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > clock_timestamp() FOR UPDATE`,
-        [legacyHash],
+        "SELECT id, sessions FROM login_details WHERE sessions @> jsonb_build_array(jsonb_build_object('refresh_tokens', jsonb_build_array(jsonb_build_object('token_hash', $1::text)))) AND disabled_at IS NULL FOR UPDATE",
+        [refreshHash],
       );
       if (!rows[0]) return { status: "invalid" };
-      await q.query(`UPDATE ${sessions} SET token_hash = NULL WHERE id = $1`, [rows[0].id]);
-      return { status: "ok", sessionId: rows[0].id, ownerId: rows[0].owner_id, ...(await issue(q, rows[0].id)) };
+
+      const loginId = rows[0].id;
+      const allSessions = rows[0].sessions;
+      let si = -1, ri = -1;
+      for (let i = 0; i < allSessions.length && si < 0; i++) {
+        const idx = (allSessions[i].refresh_tokens ?? []).findIndex((rt) => rt.token_hash === refreshHash);
+        if (idx >= 0) { si = i; ri = idx; }
+      }
+      if (si < 0) return { status: "invalid" };
+
+      const session = allSessions[si];
+      const rt = session.refresh_tokens[ri];
+      const now = Date.now();
+
+      if (session.revoke_reason) return { status: "expired" };
+      if (new Date(session.expires_at).getTime() <= now) return { status: "expired" };
+      if (new Date(rt.expires_at).getTime() <= now) return { status: "expired" };
+
+      if (rt.used_at !== null) {
+        const usedMs = new Date(rt.used_at).getTime();
+        if (now - usedMs <= policy.reuseGraceSeconds * 1000) return { status: "race" };
+        const revoked = allSessions.map((s) => ({ ...s, revoke_reason: s.revoke_reason ?? "refresh_reuse" }));
+        await q.query("UPDATE login_details SET sessions = $2, updated_at = clock_timestamp() WHERE id = $1", [loginId, JSON.stringify(revoked)]);
+        return { status: "reused", sessionId: session.id, ownerId: loginId };
+      }
+
+      const tokens = tokenPair(now, new Date(session.expires_at).getTime());
+      const updatedSession = {
+        ...session,
+        access_token_hash: tokens.accessHash,
+        access_expires_at: tokens.accessExpiresAt,
+        idle_expires_at: tokens.idleExpiresAt,
+        refresh_tokens: [
+          ...session.refresh_tokens.map((x, i) => (i === ri ? { ...x, used_at: new Date(now).toISOString() } : x)),
+          { id: randomUUID(), token_hash: tokens.refreshHash, expires_at: tokens.refreshExpiresAt, used_at: null },
+        ],
+      };
+      const updatedSessions = allSessions.map((s, i) => (i === si ? updatedSession : s));
+      await q.query("UPDATE login_details SET sessions = $2, updated_at = clock_timestamp() WHERE id = $1", [loginId, JSON.stringify(updatedSessions)]);
+      return { status: "ok", sessionId: session.id, ownerId: loginId, access: tokens.access, refresh: tokens.refresh };
     });
   }
 
-  /** Ends the sign-in identified by any of its tokens (even an expired access token). -> its id, or null. */
-  async function revoke({ accessToken, refreshToken, legacyHash } = {}, reason) {
-    let id = null;
-    if (okToken(accessToken)) id = (await db.query(`SELECT id FROM ${sessions} WHERE access_token_hash = $1`, [hash("access", accessToken)])).rows[0]?.id ?? null;
-    if (!id && okToken(refreshToken)) id = (await db.query(`SELECT session_id AS id FROM ${refreshTokens} WHERE token_hash = $1`, [hash("refresh", refreshToken)])).rows[0]?.id ?? null;
-    if (!id && typeof legacyHash === "string") id = (await db.query(`SELECT id FROM ${sessions} WHERE token_hash = $1`, [legacyHash])).rows[0]?.id ?? null;
-    if (!id) return null;
-    await db.query(`UPDATE ${sessions} SET revoked_at = clock_timestamp(), revoke_reason = $2 WHERE id = $1 AND revoked_at IS NULL`, [id, reason]);
-    return id;
+  async function upgradeLegacy(_legacyHash) {
+    return { status: "invalid" };
   }
 
-  /** Housekeeping: sign-ins (and their refresh tokens) a day past their absolute end. */
-  const purgeExpired = () => db.query(`DELETE FROM ${sessions} WHERE expires_at < clock_timestamp() - interval '1 day'`);
+  async function revoke({ accessToken, refreshToken, legacyHash } = {}, reason = "logout") {
+    if (okToken(accessToken)) return revokeByAccessHash(hash("access", accessToken), reason);
+    if (okToken(refreshToken)) return revokeByRefreshHash(hash("refresh", refreshToken), reason);
+    return null;
+  }
 
-  return { policy, createIn, sessionForAccess, refresh, upgradeLegacy, revoke, purgeExpired, legacyHashOf };
+  async function revokeByAccessHash(hashValue, reason) {
+    return withTransaction(db, async (q) => {
+      const { rows } = await q.query(
+        "SELECT id, sessions FROM login_details WHERE sessions @> jsonb_build_array(jsonb_build_object('access_token_hash', $1::text)) FOR UPDATE",
+        [hashValue],
+      );
+      if (!rows[0]) return null;
+      let found = null;
+      const updated = rows[0].sessions.map((s) => {
+        if (s.access_token_hash === hashValue && !s.revoke_reason) { found = s.id; return { ...s, revoke_reason: reason }; }
+        return s;
+      });
+      if (!found) return null;
+      await q.query("UPDATE login_details SET sessions = $2, updated_at = clock_timestamp() WHERE id = $1", [rows[0].id, JSON.stringify(updated)]);
+      return found;
+    });
+  }
+
+  async function revokeByRefreshHash(refreshHash, reason) {
+    return withTransaction(db, async (q) => {
+      const { rows } = await q.query(
+        "SELECT id, sessions FROM login_details WHERE sessions @> jsonb_build_array(jsonb_build_object('refresh_tokens', jsonb_build_array(jsonb_build_object('token_hash', $1::text)))) FOR UPDATE",
+        [refreshHash],
+      );
+      if (!rows[0]) return null;
+      let found = null;
+      const updated = rows[0].sessions.map((s) => {
+        if ((s.refresh_tokens ?? []).some((rt) => rt.token_hash === refreshHash) && !s.revoke_reason) { found = s.id; return { ...s, revoke_reason: reason }; }
+        return s;
+      });
+      if (!found) return null;
+      await q.query("UPDATE login_details SET sessions = $2, updated_at = clock_timestamp() WHERE id = $1", [rows[0].id, JSON.stringify(updated)]);
+      return found;
+    });
+  }
+
+  /** Revoke all active sessions for a login_details row (password reset, deactivation). */
+  async function revokeAllFor(loginId, reason) {
+    await db.query(
+      `UPDATE login_details
+         SET sessions = (
+           SELECT COALESCE(jsonb_agg(CASE WHEN s->>'revoke_reason' IS NULL THEN s || jsonb_build_object('revoke_reason', $2::text) ELSE s END), '[]'::jsonb)
+           FROM jsonb_array_elements(sessions) s
+         ), updated_at = clock_timestamp()
+       WHERE id = $1`,
+      [loginId, reason],
+    );
+  }
+
+  const purgeExpired = () =>
+    db.query(
+      `UPDATE login_details
+         SET sessions = (SELECT COALESCE(jsonb_agg(s), '[]'::jsonb) FROM jsonb_array_elements(sessions) s WHERE (s->>'expires_at')::timestamptz > now() - interval '1 day'),
+             updated_at = clock_timestamp()
+       WHERE sessions != '[]'::jsonb
+         AND EXISTS (SELECT 1 FROM jsonb_array_elements(sessions) s WHERE (s->>'expires_at')::timestamptz <= now() - interval '1 day')`,
+    );
+
+  return { policy, createIn, sessionForAccess, refresh, upgradeLegacy, revoke, revokeAllFor, purgeExpired, legacyHashOf };
 }

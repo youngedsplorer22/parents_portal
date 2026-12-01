@@ -22,7 +22,7 @@ beforeEach(async () => {
   await resetTables(pool);
   h = await startApp({ db: pool });
   for (const email of SALES) {
-    await pool.query("INSERT INTO staff_users (email_normalized, display_name, role) VALUES ($1, $2, 'sales')", [email, email.split("@")[0]]);
+    await pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ($1, $2, '', 'sales')", [email, email.split("@")[0]]);
   }
 });
 afterEach(() => h.close());
@@ -67,7 +67,7 @@ describe("Sales first-time setup code recipient", () => {
   });
 
   it("a deactivated account gets no mail", async () => {
-    await pool.query("UPDATE staff_users SET disabled_at = now() WHERE email_normalized = $1", [SALES[1]]);
+    await pool.query("UPDATE login_details SET disabled_at = now() WHERE email_normalized = $1", [SALES[1]]);
     await request(SALES[1]);
     await settle();
     assert.equal(h.sender.sent.length, 0);

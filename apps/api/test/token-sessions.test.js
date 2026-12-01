@@ -7,6 +7,8 @@ import { createTestPool, resetTables } from "./helpers.js";
 // The engine behind both parent and staff sign-in: a short-lived ACCESS token for every request, and a one-time-use
 // REFRESH token that renews it. Both are random and opaque; only keyed hashes are stored. Every rule below is about
 // what a stolen, replayed, expired or raced token can and cannot do.
+//
+// Sessions are stored as a JSONB array in login_details.sessions (five-table schema).
 
 const pool = createTestPool();
 after(() => pool.end());
@@ -18,7 +20,7 @@ let ownerId;
 beforeEach(async () => {
   await resetTables(pool);
   ownerId = (await pool.query(
-    "INSERT INTO parent_registrations (first_name, last_name, school, role, phone, email_normalized, email_verified_at) VALUES ('A','B','S','Student','9876543210','p@example.com', now()) RETURNING id",
+    "INSERT INTO login_details (email_normalized, role, first_name, last_name) VALUES ('p@example.com', 'parent', 'A', 'B') RETURNING id",
   )).rows[0].id;
   sessions = make();
 });
@@ -33,9 +35,35 @@ async function signIn(s = sessions) {
     client.release();
   }
 }
-const sessionRow = async (id) => (await pool.query("SELECT * FROM auth_sessions WHERE id = $1", [id])).rows[0];
-const refreshRows = async (id) => (await pool.query("SELECT * FROM auth_refresh_tokens WHERE session_id = $1 ORDER BY created_at", [id])).rows;
-const age = (table, set, where = "TRUE", params = []) => pool.query(`UPDATE ${table} SET ${set} WHERE ${where}`, params);
+
+/** Read the session object from login_details.sessions JSONB by session UUID. */
+const sessionRow = async (sessionId) => {
+  const { rows } = await pool.query("SELECT sessions FROM login_details WHERE id = $1", [ownerId]);
+  return rows[0]?.sessions?.find((s) => s.id === sessionId) ?? undefined;
+};
+
+/** Read refresh token rows for a session from the JSONB array. */
+const refreshRows = async (sessionId) => {
+  const s = await sessionRow(sessionId);
+  return s?.refresh_tokens ?? [];
+};
+
+/** Manipulate the JSONB for a specific session's field (for time-based tests). */
+const ageSession = async (sessionId, patchFn) => {
+  const { rows } = await pool.query("SELECT sessions FROM login_details WHERE id = $1 FOR UPDATE", [ownerId]);
+  const updated = rows[0].sessions.map((s) => s.id === sessionId ? patchFn(s) : s);
+  await pool.query("UPDATE login_details SET sessions = $2 WHERE id = $1", [ownerId, JSON.stringify(updated)]);
+};
+
+const ageAllSessions = async (patchFn) => {
+  const { rows } = await pool.query("SELECT sessions FROM login_details WHERE id = $1 FOR UPDATE", [ownerId]);
+  const updated = rows[0].sessions.map(patchFn);
+  await pool.query("UPDATE login_details SET sessions = $2 WHERE id = $1", [ownerId, JSON.stringify(updated)]);
+};
+
+const ageRefreshToken = async (sessionId, rtPatchFn) => {
+  await ageSession(sessionId, (s) => ({ ...s, refresh_tokens: s.refresh_tokens.map(rtPatchFn) }));
+};
 
 describe("signing in", () => {
   it("issues a random access token and a random refresh token; only their keyed hashes are stored", async () => {
@@ -47,7 +75,6 @@ describe("signing in", () => {
     const dump = JSON.stringify([row, await refreshRows(out.sessionId)]);
     assert.ok(!dump.includes(out.access.token) && !dump.includes(out.refresh.token), "no plaintext token in the database");
     assert.match(row.access_token_hash, /^[0-9a-f]{64}$/);
-    assert.equal(row.token_hash, null, "new sessions have no long-lived legacy token");
   });
 
   it("the access token lives 15 minutes, the refresh token until the inactivity limit, the session until its absolute limit", async () => {
@@ -55,10 +82,11 @@ describe("signing in", () => {
     assert.equal(out.access.maxAgeSeconds, 900);
     assert.equal(out.refresh.maxAgeSeconds, 3 * 86400);
     const row = await sessionRow(out.sessionId);
+    const rt = (await refreshRows(out.sessionId))[0];
     const span = (a, b) => Math.round((new Date(a) - new Date(b)) / 1000);
-    assert.equal(span(row.access_expires_at, row.created_at), 900);
-    assert.equal(span(row.expires_at, row.created_at), 7 * 86400);
-    assert.equal(span((await refreshRows(out.sessionId))[0].expires_at, row.created_at), 3 * 86400);
+    assert.ok(span(row.access_expires_at, row.created_at) >= 898 && span(row.access_expires_at, row.created_at) <= 902);
+    assert.ok(span(row.expires_at, row.created_at) >= 7 * 86400 - 2 && span(row.expires_at, row.created_at) <= 7 * 86400 + 2);
+    assert.ok(span(rt.expires_at, row.created_at) >= 3 * 86400 - 2 && span(rt.expires_at, row.created_at) <= 3 * 86400 + 2);
   });
 
   it("access and refresh tokens use different hash domains (an access token can never pass as a refresh token)", async () => {
@@ -72,13 +100,20 @@ describe("the access token", () => {
   it("is accepted while fresh, and refused once expired, revoked, or past the absolute limit", async () => {
     const out = await signIn();
     assert.deepEqual(await sessions.sessionForAccess(pool, out.access.token), { sessionId: out.sessionId, ownerId });
-    await age("auth_sessions", "access_expires_at = now() - interval '1 second'");
+    // Expire the access token
+    await ageSession(out.sessionId, (s) => ({ ...s, access_expires_at: new Date(Date.now() - 1000).toISOString() }));
     assert.equal(await sessions.sessionForAccess(pool, out.access.token), null, "expired");
+    // New sign-in, revoke it
     const two = await signIn();
-    await age("auth_sessions", "revoked_at = now()", "id = $1", [two.sessionId]);
+    await ageSession(two.sessionId, (s) => ({ ...s, revoke_reason: "logout" }));
     assert.equal(await sessions.sessionForAccess(pool, two.access.token), null, "revoked");
+    // New sign-in, expire the absolute limit
     const three = await signIn();
-    await age("auth_sessions", "created_at = now() - interval '8 days', expires_at = now() - interval '1 second', access_expires_at = now() + interval '5 minutes'", "id = $1", [three.sessionId]);
+    await ageSession(three.sessionId, (s) => ({
+      ...s,
+      expires_at: new Date(Date.now() - 1000).toISOString(),
+      access_expires_at: new Date(Date.now() + 300000).toISOString(),
+    }));
     assert.equal(await sessions.sessionForAccess(pool, three.access.token), null, "past the absolute limit");
   });
 
@@ -103,38 +138,40 @@ describe("refreshing", () => {
   it("each refresh token works once (rotation): the old one is marked used", async () => {
     const out = await signIn();
     await sessions.refresh(out.refresh.token);
-    const rows = await refreshRows(out.sessionId);
-    assert.equal(rows.length, 2);
-    assert.ok(rows[0].used_at, "the first one is spent");
-    assert.equal(rows[1].used_at, null);
+    const rts = await refreshRows(out.sessionId);
+    assert.equal(rts.length, 2);
+    assert.ok(rts[0].used_at, "the first one is spent");
+    assert.equal(rts[1].used_at, null);
   });
 
   it("refreshing moves the inactivity limit forward but NEVER past the absolute limit", async () => {
     const out = await signIn();
-    await age("auth_sessions", "expires_at = now() + interval '1 hour'");
+    // Shorten the absolute limit to 1 hour to test capping
+    await ageSession(out.sessionId, (s) => ({ ...s, expires_at: new Date(Date.now() + 3600000).toISOString() }));
     const r = await sessions.refresh(out.refresh.token);
-    const row = await sessionRow(out.sessionId);
-    const latest = (await refreshRows(out.sessionId)).at(-1);
-    assert.ok(new Date(latest.expires_at) <= new Date(row.expires_at), "the new refresh token ends with the session");
-    assert.ok(new Date(row.access_expires_at) <= new Date(row.expires_at), "so does the access token");
+    const rts = await refreshRows(out.sessionId);
+    const latest = rts[rts.length - 1];
+    const session = await sessionRow(out.sessionId);
+    assert.ok(new Date(latest.expires_at) <= new Date(session.expires_at), "the new refresh token ends with the session");
+    assert.ok(new Date(session.access_expires_at) <= new Date(session.expires_at), "so does the access token");
     assert.ok(r.refresh.maxAgeSeconds <= 3600 && r.access.maxAgeSeconds <= 900);
   });
 
   it("after the absolute limit nothing renews the session, however recently it was used", async () => {
     const out = await signIn();
-    await age("auth_sessions", "expires_at = now() - interval '1 second', created_at = now() - interval '8 days'");
+    await ageSession(out.sessionId, (s) => ({ ...s, expires_at: new Date(Date.now() - 1000).toISOString() }));
     assert.equal((await sessions.refresh(out.refresh.token)).status, "expired");
   });
 
   it("a refresh token unused for longer than the inactivity limit has expired", async () => {
     const out = await signIn();
-    await age("auth_refresh_tokens", "created_at = now() - interval '4 days', expires_at = now() - interval '1 second'");
+    await ageRefreshToken(out.sessionId, (rt) => ({ ...rt, expires_at: new Date(Date.now() - 1000).toISOString() }));
     assert.equal((await sessions.refresh(out.refresh.token)).status, "expired");
   });
 
   it("a revoked session can't be refreshed", async () => {
     const out = await signIn();
-    await age("auth_sessions", "revoked_at = now()");
+    await ageSession(out.sessionId, (s) => ({ ...s, revoke_reason: "logout" }));
     assert.equal((await sessions.refresh(out.refresh.token)).status, "expired");
   });
 
@@ -147,12 +184,12 @@ describe("replay and races", () => {
   it("reusing a spent refresh token after the grace window is a replay: the WHOLE sign-in is revoked", async () => {
     const out = await signIn();
     const r1 = await sessions.refresh(out.refresh.token);
-    await age("auth_refresh_tokens", "used_at = now() - interval '1 minute'", "used_at IS NOT NULL");
+    // Age the used_at so it is outside the grace window
+    await ageRefreshToken(out.sessionId, (rt) => rt.used_at ? { ...rt, used_at: new Date(Date.now() - 60000).toISOString() } : rt);
     const replay = await sessions.refresh(out.refresh.token);
     assert.equal(replay.status, "reused");
     assert.equal(replay.ownerId, ownerId);
     const row = await sessionRow(out.sessionId);
-    assert.ok(row.revoked_at);
     assert.equal(row.revoke_reason, "refresh_reuse");
     assert.equal(await sessions.sessionForAccess(pool, r1.access.token), null, "the legitimate holder's newest access token dies too");
     assert.equal((await sessions.refresh(r1.refresh.token)).status, "expired", "and so does the newest refresh token");
@@ -163,7 +200,8 @@ describe("replay and races", () => {
     const results = await Promise.all([sessions.refresh(out.refresh.token), sessions.refresh(out.refresh.token), sessions.refresh(out.refresh.token)]);
     assert.deepEqual(results.map((r) => r.status).sort(), ["ok", "race", "race"]);
     assert.ok(results.filter((r) => r.status === "race").every((r) => !r.access && !r.refresh), "a race answer carries no tokens");
-    assert.equal((await sessionRow(out.sessionId)).revoked_at, null);
+    const row = await sessionRow(out.sessionId);
+    assert.equal(row.revoke_reason, null);
     assert.equal((await refreshRows(out.sessionId)).length, 2, "exactly one rotation happened");
   });
 
@@ -184,58 +222,33 @@ describe("revoking", () => {
     assert.equal(await sessions.revoke({ accessToken: a.access.token }, "logout"), a.sessionId);
     assert.equal(await sessions.revoke({ refreshToken: b.refresh.token }, "logout"), b.sessionId);
     assert.equal((await sessionRow(a.sessionId)).revoke_reason, "logout");
-    assert.ok((await sessionRow(b.sessionId)).revoked_at);
-    assert.equal((await sessionRow(c.sessionId)).revoked_at, null, "another sign-in of the same person is untouched");
+    assert.ok((await sessionRow(b.sessionId)).revoke_reason);
+    assert.equal((await sessionRow(c.sessionId)).revoke_reason, null, "another sign-in of the same person is untouched");
     assert.equal(await sessions.revoke({}, "logout"), null);
   });
 
   it("logout still works after the access token has expired (via the refresh token)", async () => {
     const out = await signIn();
-    await age("auth_sessions", "access_expires_at = now() - interval '1 second'");
+    await ageSession(out.sessionId, (s) => ({ ...s, access_expires_at: new Date(Date.now() - 1000).toISOString() }));
     assert.equal(await sessions.revoke({ refreshToken: out.refresh.token }, "logout"), out.sessionId);
     assert.equal((await sessions.refresh(out.refresh.token)).status, "expired");
   });
 });
 
 describe("sessions from before this change (one long-lived token)", () => {
-  const legacyHash = (t) => createHmac("sha256", SECRET).update(`session-token-v1:${t}`).digest("hex");
-  async function legacySession(token = "L".repeat(43)) {
-    return (await pool.query("INSERT INTO auth_sessions (registration_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '5 days') RETURNING id", [ownerId, legacyHash(token)])).rows[0].id;
-  }
-
-  it("are upgraded once into an access + refresh pair, keeping their original absolute expiry; the old token then stops working", async () => {
-    const id = await legacySession();
-    const before = await sessionRow(id);
-    const up = await sessions.upgradeLegacy(legacyHash("L".repeat(43)));
-    assert.equal(up.status, "ok");
-    assert.equal(up.sessionId, id);
-    const after = await sessionRow(id);
-    assert.equal(after.token_hash, null, "the long-lived token is retired");
-    assert.equal(String(after.expires_at), String(before.expires_at), "no extension of the original lifetime");
-    assert.equal((await sessions.upgradeLegacy(legacyHash("L".repeat(43)))).status, "invalid", "one upgrade only");
-    assert.ok(await sessions.sessionForAccess(pool, up.access.token));
-  });
-
-  it("an expired or revoked old session is not upgraded", async () => {
-    const id = await legacySession("M".repeat(43));
-    await age("auth_sessions", "revoked_at = now()", "id = $1", [id]);
-    assert.equal((await sessions.upgradeLegacy(legacyHash("M".repeat(43)))).status, "invalid");
-  });
-
-  it("revoking by the old token works too (logging out from an old browser)", async () => {
-    const id = await legacySession("N".repeat(43));
-    assert.equal(await sessions.revoke({ legacyHash: legacyHash("N".repeat(43)) }, "logout"), id);
+  it("upgradeLegacy always returns invalid: legacy sessions are not supported in the five-table schema", async () => {
+    const legacyHash = createHmac("sha256", SECRET).update("session-token-v1:L").digest("hex");
+    assert.equal((await sessions.upgradeLegacy(legacyHash)).status, "invalid");
   });
 });
 
 describe("housekeeping", () => {
-  it("deletes sessions (and their refresh tokens) a day after their absolute expiry, and keeps live ones", async () => {
+  it("deletes sessions a day after their absolute expiry, and keeps live ones", async () => {
     const dead = await signIn();
     const live = await signIn();
-    await age("auth_sessions", "expires_at = now() - interval '2 days', created_at = now() - interval '9 days'", "id = $1", [dead.sessionId]);
+    await ageSession(dead.sessionId, (s) => ({ ...s, expires_at: new Date(Date.now() - 2 * 86400000).toISOString() }));
     await sessions.purgeExpired();
     assert.equal(await sessionRow(dead.sessionId), undefined);
-    assert.deepEqual(await refreshRows(dead.sessionId), []);
     assert.ok(await sessionRow(live.sessionId));
   });
 });

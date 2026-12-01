@@ -116,5 +116,18 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
     });
   }
 
-  return { listTrips, listItems, addItem, updateItem };
+  async function deleteItem(actor, tripId, itemId, portalTemplateKey = null) {
+    return withTransaction(db, async (client) => {
+      await authorizeTrip(client, actor, tripId, portalTemplateKey);
+      if (typeof itemId !== "string" || !UUID.test(itemId)) throw notFoundError();
+      const { rowCount } = await client.query(
+        "DELETE FROM trip_itinerary_items WHERE id = $1 AND trip_id = $2",
+        [itemId, tripId],
+      );
+      if (rowCount === 0) throw notFoundError();
+      await recordAudit(client, actor, "itinerary.delete", "trip", tripId, { itemId });
+    });
+  }
+
+  return { listTrips, listItems, addItem, updateItem, deleteItem };
 }

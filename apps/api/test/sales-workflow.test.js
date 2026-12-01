@@ -38,7 +38,7 @@ describe("Staff workflow, end to end over HTTP (a new salesperson signs in; scho
     const session = await sales.as.get("/api/admin/auth/session");
     assert.deepEqual(session.body.staff, { email: SALES, name: "Priya Sales", role: "sales" });
     // demoting/disabling in the database takes effect on the very next request
-    await pool.query("UPDATE staff_users SET disabled_at = now() WHERE email_normalized = $1", [SALES]);
+    await pool.query("UPDATE login_details SET disabled_at = now() WHERE email_normalized = $1", [SALES]);
     assert.equal((await sales.as.get("/api/admin/itinerary/trips")).status, 401);
   });
 

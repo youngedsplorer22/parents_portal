@@ -28,8 +28,8 @@ beforeEach(async () => {
   }
   // Bind tripA as the deployment-configured trip for this portal; also assign the sales user (many-to-many model).
   await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
-  const { rows: [salesRow] } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = 'sales@company.example'");
-  await syncSchoolDetails(pool, tripA.id, { isDeployed: true, templateKey: "domestic_none", salesIds: [salesRow.id] });
+  const { rows: [salesRow] } = await pool.query("SELECT id FROM login_details WHERE email_normalized = 'sales@company.example' AND role != 'parent'");
+  await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [salesRow.id] });
 });
 afterEach(() => h.close());
 after(() => pool.end());

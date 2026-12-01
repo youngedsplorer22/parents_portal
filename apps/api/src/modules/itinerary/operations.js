@@ -50,7 +50,7 @@ export function createItineraryOperations({ db }) {
         // Sync old trip in school_details: mark not deployed, close it out
         if (old[0]) {
           await client.query(
-            `UPDATE school_details SET is_deployed = false, template_key = NULL, public_registration = false,
+            `UPDATE school_details SET is_deployed = false, public_registration = false,
                 status = CASE WHEN status = 'active' THEN 'closed' ELSE status END,
                 updated_at = clock_timestamp()
               WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3`,
@@ -64,11 +64,11 @@ export function createItineraryOperations({ db }) {
          ON CONFLICT (template_key) DO UPDATE SET trip_id = EXCLUDED.trip_id, bound_by = EXCLUDED.bound_by, bound_at = clock_timestamp()`,
         [templateKey, tripId, actor.id],
       );
-      // Sync new trip in school_details: mark deployed and record which template owns it
+      // Sync new trip in school_details: mark deployed (template_key is a generated column, auto-computed)
       await client.query(
-        `UPDATE school_details SET is_deployed = true, template_key = $4, updated_at = clock_timestamp()
+        `UPDATE school_details SET is_deployed = true, updated_at = clock_timestamp()
           WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3`,
-        [trip.school_key, trip.branch_key, trip.trip_key, templateKey],
+        [trip.school_key, trip.branch_key, trip.trip_key],
       );
       await recordAudit(client, actor, "portal.bind", "trip", tripId, { template: templateKey, previousTripId: previousId });
       return { templateKey, tripId, previousTripId: previousId };
@@ -84,7 +84,7 @@ export function createItineraryOperations({ db }) {
     if (typeof tripId !== "string" || !UUID.test(tripId)) throw notFoundError();
     if (typeof salesUserId !== "string" || !UUID.test(salesUserId)) throw notFoundError();
     const { rows: salesRows } = await db.query(
-      "SELECT id FROM staff_users WHERE id = $1 AND role = 'sales' AND disabled_at IS NULL",
+      "SELECT id FROM login_details WHERE id = $1 AND role = 'sales' AND disabled_at IS NULL",
       [salesUserId],
     );
     if (!salesRows[0]) throw notFoundError();

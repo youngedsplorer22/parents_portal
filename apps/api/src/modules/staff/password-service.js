@@ -33,7 +33,6 @@ export function createStaffPasswordService({ db, emailOtp, passwords, sender, lo
   const throttle = createLoginThrottle({
     db,
     config: loginConfig,
-    table: "staff_login_attempts",
     name: "stafflogin",
     lockedMessage: "Too many sign-in attempts. Please wait a while and try again.",
   });
@@ -41,7 +40,7 @@ export function createStaffPasswordService({ db, emailOtp, passwords, sender, lo
   /** { pending } for an existing, active (not deactivated) SALES account (the allowlist); null for anything else. */
   async function eligibility(email) {
     const { rows } = await db.query(
-      "SELECT (password_hash IS NULL) AS pending FROM staff_users WHERE email_normalized = $1 AND disabled_at IS NULL AND role = 'sales'",
+      "SELECT (password_hash IS NULL) AS pending FROM login_details WHERE email_normalized = $1 AND disabled_at IS NULL AND role = 'sales'",
       [email],
     );
     return rows[0] ?? null;
@@ -82,15 +81,23 @@ export function createStaffPasswordService({ db, emailOtp, passwords, sender, lo
       const token = await emailOtp.consumeVerificationTokenIn(client, { email, purpose: PURPOSE, token: verificationToken });
       if (!token) throw verificationRequiredError();
       const { rows } = await client.query(
-        "SELECT id, (password_hash IS NULL) AS pending FROM staff_users WHERE email_normalized = $1 AND disabled_at IS NULL FOR UPDATE",
+        "SELECT id, (password_hash IS NULL) AS pending FROM login_details WHERE email_normalized = $1 AND disabled_at IS NULL AND role != 'parent' FOR UPDATE",
         [email],
       );
       if (!rows[0]) throw verificationRequiredError();
       const staff = rows[0];
       const hash = await passwords.hash(password, { ticket });
-      await client.query("UPDATE staff_users SET password_hash = $2, changed_at = clock_timestamp() WHERE id = $1", [staff.id, hash]);
+      await client.query("UPDATE login_details SET password_hash = $2, updated_at = clock_timestamp() WHERE id = $1", [staff.id, hash]);
       // Every browser signed in as this account is signed out.
-      await client.query("UPDATE staff_sessions SET revoked_at = clock_timestamp(), revoke_reason = 'password_reset' WHERE staff_id = $1 AND revoked_at IS NULL", [staff.id]);
+      await client.query(
+        `UPDATE login_details
+           SET sessions = (
+             SELECT COALESCE(jsonb_agg(CASE WHEN s->>'revoke_reason' IS NULL THEN s || jsonb_build_object('revoke_reason', 'password_reset') ELSE s END), '[]'::jsonb)
+             FROM jsonb_array_elements(sessions) s
+           ), updated_at = clock_timestamp()
+         WHERE id = $1`,
+        [staff.id],
+      );
       // Any other verified-but-unused authorisation for this email dies with this one.
       await client.query(
         `UPDATE email_verification_tokens SET consumed_at = clock_timestamp()
@@ -114,7 +121,7 @@ export function createStaffPasswordService({ db, emailOtp, passwords, sender, lo
     let hash;
     try {
       await throttle.begin({ email: staff.email, ip });
-      const { rows } = await db.query("SELECT password_hash FROM staff_users WHERE id = $1 AND disabled_at IS NULL", [staff.id]);
+      const { rows } = await db.query("SELECT password_hash FROM login_details WHERE id = $1 AND disabled_at IS NULL AND role != 'parent'", [staff.id]);
       const stored = rows[0]?.password_hash;
       const ok = stored
         ? await passwords.verify(currentPassword, stored, { ticket })
@@ -126,9 +133,19 @@ export function createStaffPasswordService({ db, emailOtp, passwords, sender, lo
     }
     await withTransaction(db, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`staff-password:${staff.email}`]);
-      await client.query("UPDATE staff_users SET password_hash = $2, changed_at = clock_timestamp() WHERE id = $1", [staff.id, hash]);
+      await client.query("UPDATE login_details SET password_hash = $2, updated_at = clock_timestamp() WHERE id = $1", [staff.id, hash]);
+      // Revoke all sessions except the current one (the caller stays signed in).
       await client.query(
-        "UPDATE staff_sessions SET revoked_at = clock_timestamp(), revoke_reason = 'password_change' WHERE staff_id = $1 AND revoked_at IS NULL AND id <> $2",
+        `UPDATE login_details
+           SET sessions = (
+             SELECT COALESCE(jsonb_agg(CASE
+               WHEN s->>'revoke_reason' IS NULL AND s->>'id' != $2
+               THEN s || jsonb_build_object('revoke_reason', 'password_change')
+               ELSE s
+             END), '[]'::jsonb)
+             FROM jsonb_array_elements(sessions) s
+           ), updated_at = clock_timestamp()
+         WHERE id = $1`,
         [staff.id, sessionId],
       );
       await throttle.clearIn(client, staff.email);

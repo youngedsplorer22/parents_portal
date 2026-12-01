@@ -122,7 +122,7 @@ export function createOps({ db, env = {}, user = "developer" }) {
   async function findSales(email) {
     const e = String(email ?? "").trim().toLowerCase();
     if (!e) throw new OpsError("--email is required.");
-    const { rows } = await db.query("SELECT id, email_normalized, display_name, role, disabled_at FROM staff_users WHERE email_normalized = $1", [e]);
+    const { rows } = await db.query("SELECT id, email_normalized, first_name, last_name, role, disabled_at FROM login_details WHERE email_normalized = $1 AND role != 'parent'", [e]);
     if (!rows[0] || rows[0].role !== "sales") throw new OpsError(`${e} is not on the Sales list. Add it first: npm run ops -- sales:allow --email ${e} --name "Full Name"`);
     return rows[0];
   }
@@ -224,8 +224,8 @@ export function createOps({ db, env = {}, user = "developer" }) {
 
     async "sales:list"(_args, out) {
       const { rows } = await db.query(
-        `SELECT u.email_normalized AS email, u.display_name AS name, u.disabled_at, (u.password_hash IS NULL) AS pending
-           FROM staff_users u WHERE u.role = 'sales' ORDER BY u.email_normalized`,
+        `SELECT email_normalized AS email, (first_name || ' ' || last_name) AS name, disabled_at, (password_hash IS NULL) AS pending
+           FROM login_details WHERE role = 'sales' ORDER BY email_normalized`,
       );
       if (rows.length === 0) out("No Sales accounts.");
       for (const r of rows) out(`${r.email.padEnd(40)} ${(r.disabled_at ? "disabled" : r.pending ? "waiting for password" : "active").padEnd(22)} ${r.name}`);

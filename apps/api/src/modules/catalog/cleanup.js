@@ -66,7 +66,7 @@ export async function reviewCatalog(db) {
       `SELECT s.id, s.name, s.branch, s.status, s.created_at, st.email_normalized AS created_by,
               (SELECT count(*)::int FROM school_logos l WHERE l.school_id = s.id) AS logo,
               (SELECT count(*)::int FROM audit_log a WHERE a.entity_type = 'school' AND a.entity_id = s.id::text) AS audit_entries
-         FROM schools s LEFT JOIN staff_users st ON st.id = s.created_by
+         FROM schools s LEFT JOIN login_details st ON st.id = s.created_by
         ORDER BY s.created_at, s.id`,
     );
     const { rows: trips } = await client.query(`SELECT t.*, ${TRIP_DEPENDENCIES} FROM trips t ORDER BY t.created_at, t.id`);

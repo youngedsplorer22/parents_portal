@@ -19,8 +19,8 @@ const NEW = { email: "Priya@Example.com", name: "Priya  Sharma" };
 const create = (over = {}, who = admin) => who.as.post("/api/admin/staff", { ...NEW, ...over });
 const list = (who = admin) => who.as.get("/api/admin/staff");
 const patch = (id, body, who = admin) => who.as.patch(`/api/admin/staff/${id}`, body);
-const row = async (email) => (await pool.query("SELECT * FROM staff_users WHERE email_normalized = $1", [email])).rows[0];
-const count = async () => (await pool.query("SELECT count(*)::int AS n FROM staff_users")).rows[0].n;
+const row = async (email) => (await pool.query("SELECT * FROM login_details WHERE email_normalized = $1 AND role != 'parent'", [email])).rows[0];
+const count = async () => (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role NOT IN ('parent', 'system')")).rows[0].n;
 
 describe("there is no staff-management route in the product", () => {
   it("/api/admin/staff does not exist for anyone: no session is 401, a Sales session is 404 (Sales people are added by the developer command)", async () => {
@@ -63,7 +63,7 @@ describe("adding a sales account (no password)", () => {
       assert.equal((await create(extra)).status, 400, JSON.stringify(extra));
     }
     assert.equal((await create({ role: "sales" })).status, 201, "naming the supported role is fine");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM staff_users WHERE role = 'admin'")).rows[0].n, 0, "no admin was made");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'admin'")).rows[0].n, 0, "no admin was made");
   });
 
   it("applies the usual input checks", async () => {
@@ -104,7 +104,7 @@ describe("viewing staff", () => {
     await create();
     await h.makeStaff({ email: "set@example.com", role: "sales", name: "Existing Account" });
     const off = await h.makeStaff({ email: "off@example.com", role: "sales", name: "Switched Off" });
-    await pool.query("UPDATE staff_users SET disabled_at = now() WHERE email_normalized = $1", [off.email]);
+    await pool.query("UPDATE login_details SET disabled_at = now() WHERE email_normalized = $1", [off.email]);
     const res = await list();
     assert.equal(res.status, 200);
     const status = Object.fromEntries(res.body.staff.map((s) => [s.email, s.status]));
@@ -140,7 +140,7 @@ describe("activating and deactivating", () => {
   });
 
   it("an old admin row is protected: it cannot be changed through this service", async () => {
-    await pool.query("INSERT INTO staff_users (email_normalized, display_name, role) VALUES ('old.admin@example.com', 'Old Admin', 'admin')");
+    await pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ('old.admin@example.com', 'Old', 'Admin', 'teacher')");
     const adminRow = await row("old.admin@example.com");
     const res = await patch(adminRow.id, { active: false });
     assert.equal(res.status, 409);
@@ -174,7 +174,7 @@ describe("audit trail", () => {
   it("a refused change leaves no audit row and no change behind", async () => {
     await create({ role: "admin" });
     await create({ password: "x" });
-    await pool.query("INSERT INTO staff_users (email_normalized, display_name, role) VALUES ('old.admin@example.com', 'Old Admin', 'admin')");
+    await pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ('old.admin@example.com', 'Old', 'Admin', 'teacher')");
     const adminRow = await row("old.admin@example.com");
     await patch(adminRow.id, { active: false });
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_log WHERE action IN ('staff.create','staff.deactivate','staff.activate')")).rows[0].n, 0);

@@ -38,7 +38,7 @@ async function insertSchoolDetails(pool, trip, { salesIds = [], isDeployed = fal
 }
 
 async function staffId(pool, email) {
-  const { rows: [r] } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = $1", [email]);
+  const { rows: [r] } = await pool.query("SELECT id FROM login_details WHERE email_normalized = $1 AND role != 'parent'", [email]);
   if (!r) throw new Error(`Staff user ${email} not found`);
   return r.id;
 }
@@ -100,7 +100,7 @@ describe("trip list", () => {
   });
 
   it("a disabled Sales user is denied (401) even if assigned", async () => {
-    await pool.query("UPDATE staff_users SET disabled_at = now() WHERE email_normalized = 'sales-a@example.com'");
+    await pool.query("UPDATE login_details SET disabled_at = now() WHERE email_normalized = 'sales-a@example.com'");
     const res = await salesA.as.get("/api/admin/itinerary/trips");
     assert.equal(res.status, 401);
   });
@@ -211,11 +211,11 @@ describe("non-Sales and parent access to Sales APIs", () => {
     const verificationToken = await h.verifiedToken("newsales@example.com", "registration");
     const reg = await h.api.post("/api/registrations", { ...registrationFields("newsales@example.com"), verificationToken });
     assert.equal(reg.status, 201);
-    // Verify the created account is a parent in parent_registrations, not a staff user
-    const { rows: staff } = await pool.query("SELECT id FROM staff_users WHERE email_normalized = 'newsales@example.com'");
-    assert.equal(staff.length, 0, "no staff_users row was created by registration");
-    const { rows: parent } = await pool.query("SELECT id FROM parent_registrations WHERE email_normalized = 'newsales@example.com'");
-    assert.equal(parent.length, 1, "a parent_registrations row was created");
+    // Verify the created account is a parent in login_details, not a staff user
+    const { rows: staff } = await pool.query("SELECT id FROM login_details WHERE email_normalized = 'newsales@example.com' AND role = 'sales'");
+    assert.equal(staff.length, 0, "no sales login_details row was created by registration");
+    const { rows: parent } = await pool.query("SELECT id FROM login_details WHERE email_normalized = 'newsales@example.com' AND role = 'parent'");
+    assert.equal(parent.length, 1, "a parent login_details row was created");
   });
 });
 

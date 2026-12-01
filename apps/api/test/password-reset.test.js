@@ -31,7 +31,7 @@ const resendReset = (email, app = h) => app.api.post(`${R}/resend`, { email });
 const verifyReset = (email, code, app = h) => app.api.post(`${R}/verify`, { email, code });
 const confirmReset = (body, app = h) => app.api.post(`${R}/confirm`, body);
 const passwordLogin = (email, password, app = h) => app.api.post("/api/auth/login/password", { email, password });
-const sessionCount = async () => (await pool.query("SELECT count(*)::int AS n FROM auth_sessions")).rows[0].n;
+const sessionCount = async () => (await pool.query(`SELECT count(*)::int AS n FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = 'parent@example.com'`)).rows[0].n;
 
 /** request -> verify with the emailed code -> the single-use reset authorisation. */
 async function resetToken(email, app = h) {
@@ -178,7 +178,7 @@ describe("resetting the password", () => {
 
   it("changes the password, signs nobody in, revokes every session and stores only a new hash", async () => {
     const second = await h.logIn(EMAIL); // a second signed-in browser
-    const [{ password_hash: before }] = (await pool.query("SELECT password_hash FROM password_credentials")).rows;
+    const [{ password_hash: before }] = (await pool.query("SELECT password_hash FROM login_details WHERE email_normalized = $1", [EMAIL])).rows;
     const sessionsBefore = await sessionCount();
     const token = await resetToken(EMAIL);
 
@@ -191,13 +191,16 @@ describe("resetting the password", () => {
     for (const cookie of [oldCookie, second.cookie]) {
       assert.equal((await h.api.get("/api/auth/session", { cookie })).status, 401);
     }
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM auth_sessions WHERE revoked_at IS NULL")).rows[0].n, 0);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = $1 AND (s->>'revoke_reason') IS NULL`, [EMAIL])).rows[0].n, 0);
 
-    const [{ password_hash: after, changed_at, created_at }] = (await pool.query("SELECT * FROM password_credentials")).rows;
+    const [{ password_hash: after, updated_at: changed_at, created_at }] = (await pool.query("SELECT * FROM login_details WHERE email_normalized = $1", [EMAIL])).rows;
     assert.notEqual(after, before);
     assert.match(after, /^scrypt\$/);
     assert.ok(changed_at >= created_at);
-    const everything = JSON.stringify((await pool.query("SELECT * FROM password_credentials, email_otps, email_verification_tokens")).rows);
+    const everything = JSON.stringify([
+      (await pool.query("SELECT password_hash FROM login_details WHERE email_normalized = $1", [EMAIL])).rows,
+      (await pool.query("SELECT * FROM email_otps, email_verification_tokens")).rows,
+    ]);
     assert.ok(!everything.includes(NEW_PASSWORD) && !everything.includes(TEST_PASSWORD));
     assert.ok(!JSON.stringify(res.body).includes(NEW_PASSWORD));
   });
@@ -230,11 +233,11 @@ describe("resetting the password", () => {
   });
 
   it("works for an existing account that has no password yet", async () => {
-    await pool.query("DELETE FROM password_credentials");
+    await pool.query("UPDATE login_details SET password_hash = NULL WHERE email_normalized = $1", [EMAIL]);
     assert.equal((await passwordLogin(EMAIL, TEST_PASSWORD)).status, 401);
     const token = await resetToken(EMAIL);
     assert.equal((await confirmReset(confirmBody(EMAIL, token))).status, 200);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM password_credentials")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE email_normalized = $1 AND password_hash IS NOT NULL", [EMAIL])).rows[0].n, 1);
     assert.equal((await passwordLogin(EMAIL, NEW_PASSWORD)).status, 200);
   });
 
@@ -403,14 +406,14 @@ describe("concurrency", () => {
 
   it("a failure while saving rolls everything back: password, sessions and token are untouched", async () => {
     const { failingDb } = await import("./helpers.js");
-    const broken = await open({ db: failingDb(pool, /UPDATE auth_sessions SET revoked_at/) });
+    const broken = await open({ db: failingDb(pool, /jsonb_build_object\('revoke_reason', 'password_reset'\)/) });
     const { cookie } = await broken.signUp("fresh@example.com");
     const token = await resetToken("fresh@example.com", broken);
-    const [{ password_hash: before }] = (await pool.query("SELECT password_hash FROM password_credentials WHERE registration_id = (SELECT id FROM parent_registrations WHERE email_normalized = 'fresh@example.com')")).rows;
+    const [{ password_hash: before }] = (await pool.query("SELECT password_hash FROM login_details WHERE email_normalized = 'fresh@example.com'")).rows;
 
     const res = await confirmReset(confirmBody("fresh@example.com", token), broken);
     assert.equal(res.status, 500);
-    const [{ password_hash: after }] = (await pool.query("SELECT password_hash FROM password_credentials WHERE registration_id = (SELECT id FROM parent_registrations WHERE email_normalized = 'fresh@example.com')")).rows;
+    const [{ password_hash: after }] = (await pool.query("SELECT password_hash FROM login_details WHERE email_normalized = 'fresh@example.com'")).rows;
     assert.equal(after, before);
     assert.equal((await h.api.get("/api/auth/session", { cookie })).status, 200, "the session was not revoked");
     assert.equal((await pool.query("SELECT consumed_at FROM email_verification_tokens WHERE purpose = 'password_reset'")).rows[0].consumed_at, null);

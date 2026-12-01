@@ -51,7 +51,7 @@ export function buildMessage({ from, to, code, expiresInSeconds, appName, purpos
   if (purpose === "staff_password") return buildStaffMessage({ from, to, code, expiresInSeconds, context });
   const lifetime = describeDuration(expiresInSeconds);
   const reset = purpose === "password_reset";
-  const attempt = purpose === "login" ? "log in" : reset ? "reset your password" : "register";
+  const attempt = purpose === "login" || purpose === "staff_login" ? "log in" : reset ? "reset your password" : "register";
   const ignore = reset
     ? `If you did not ask to reset your password, you can ignore this email: your password has not been changed.`
     : `If you did not try to ${attempt}, you can ignore this email.`;

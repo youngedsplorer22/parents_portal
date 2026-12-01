@@ -58,6 +58,18 @@ export function createStaffAuthRouter({ service, config, passwordService }) {
     res.json({ authenticated: true, staff: staffBody(staff) });
   });
 
+  // OTP-based login for Sales accounts (no password required).
+  router.post("/otp/send", async (req, res) => {
+    const { email } = parseBody(emailOnlySchema, req.body);
+    res.json(await service.sendLoginOtp({ email, ip: clientIp(req) }));
+  });
+  router.post("/otp/login", async (req, res) => {
+    const { email, code } = parseBody(verifySchema, req.body);
+    const { session, staff } = await service.loginWithOtp({ email, code });
+    res.set("Set-Cookie", staffCookies.issue(session, { secure }));
+    res.json({ authenticated: true, staff: staffBody(staff) });
+  });
+
   router.get("/session", requireStaff(service, { sessionCheck: true }), (req, res) => {
     res.json({ authenticated: true, staff: staffBody(req.staff) });
   });

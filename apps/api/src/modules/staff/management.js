@@ -38,35 +38,49 @@ export const staffActiveSchema = z.strictObject({ active: z.boolean({ error: "Ch
 
 // status: "inactive" (deactivated), "pending" (no password chosen yet) or "active". The hash itself is
 // never selected, only whether one exists.
-const COLUMNS = "id, email_normalized, display_name, role, disabled_at, created_at, (password_hash IS NULL) AS pending";
+const COLUMNS = "id, email_normalized, first_name, last_name, role, disabled_at, created_at, (password_hash IS NULL) AS pending";
 const view = (r) => ({
   id: r.id,
   email: r.email_normalized,
-  name: r.display_name,
+  name: `${r.first_name ?? ""} ${r.last_name ?? ""}`.trim() || r.email_normalized,
   role: r.role,
   status: r.disabled_at !== null ? "inactive" : r.pending ? "pending" : "active",
   createdAt: r.created_at,
 });
+
+/** Revokes all active sessions for a staff account stored in login_details.sessions JSONB. */
+const revokeAllSessions = (client, loginId, reason) =>
+  client.query(
+    `UPDATE login_details
+       SET sessions = (
+         SELECT COALESCE(jsonb_agg(CASE WHEN s->>'revoke_reason' IS NULL THEN s || jsonb_build_object('revoke_reason', $2::text) ELSE s END), '[]'::jsonb)
+         FROM jsonb_array_elements(sessions) s
+       ), updated_at = clock_timestamp()
+     WHERE id = $1`,
+    [loginId, reason],
+  );
 
 /** Staff management for the admin panel. `actor` is always req.staff, never request input. */
 export function createStaffManagement({ db }) {
   async function list() {
     const { rows } = await db.query(
       `SELECT ${COLUMNS}
-         FROM staff_users ORDER BY (role = 'admin') DESC, lower(display_name), email_normalized LIMIT 500`,
+         FROM login_details WHERE role NOT IN ('parent', 'system') ORDER BY (role = 'admin') DESC, lower(first_name || ' ' || last_name), email_normalized LIMIT 500`,
     );
     return rows.map(view);
   }
 
   async function createSales(actor, { email, name }) {
+    const [firstName, ...rest] = name.trim().split(/\s+/);
+    const lastName = rest.join(" ");
     return withTransaction(db, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('staff-provisioning', 0))");
       try {
         const { rows } = await client.query(
-          `INSERT INTO staff_users (email_normalized, display_name, role)
-           VALUES ($1, $2, 'sales')
+          `INSERT INTO login_details (email_normalized, role, first_name, last_name)
+           VALUES ($1, 'sales', $2, $3)
            RETURNING ${COLUMNS}`,
-          [email, name],
+          [email, firstName, lastName],
         );
         await recordAudit(client, actor, "staff.create", "staff", rows[0].id, { email, role: "sales" });
         return view(rows[0]);
@@ -82,18 +96,18 @@ export function createStaffManagement({ db }) {
     if (!UUID.test(id)) throw notFound();
     return withTransaction(db, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('staff-provisioning', 0))");
-      const { rows: found } = await client.query("SELECT id, role FROM staff_users WHERE id = $1 FOR UPDATE", [id]);
+      const { rows: found } = await client.query("SELECT id, role FROM login_details WHERE id = $1 AND role NOT IN ('parent', 'system') FOR UPDATE", [id]);
       if (!found[0]) throw notFound();
       if (found[0].role !== "sales" || found[0].id === actor.id) throw staffProtected();
       const { rows } = await client.query(
-        `UPDATE staff_users
+        `UPDATE login_details
             SET disabled_at = CASE WHEN $2 THEN NULL ELSE COALESCE(disabled_at, clock_timestamp()) END,
-                changed_at = clock_timestamp()
+                updated_at = clock_timestamp()
           WHERE id = $1
           RETURNING ${COLUMNS}`,
         [id, active],
       );
-      if (!active) await client.query("UPDATE staff_sessions SET revoked_at = clock_timestamp(), revoke_reason = 'deactivated' WHERE staff_id = $1 AND revoked_at IS NULL", [id]);
+      if (!active) await revokeAllSessions(client, id, "deactivated");
       await recordAudit(client, actor, active ? "staff.activate" : "staff.deactivate", "staff", id, { email: rows[0].email_normalized });
       return view(rows[0]);
     });

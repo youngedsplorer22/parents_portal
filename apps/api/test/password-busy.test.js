@@ -55,8 +55,8 @@ describe("parent password sign-in under load", () => {
     const res = await h.api.post("/api/auth/login/password", { email: EMAIL, password: TEST_PASSWORD });
     assert.ok(Date.now() - started < 2000, "refused straight away, not after waiting");
     assertBusy(res);
-    assert.equal(await count("password_login_attempts"), 0, "a busy answer is not a sign-in attempt");
-    assert.equal(await count("auth_sessions"), 1, "only the sign-up session exists");
+    assert.equal((await pool.query("SELECT coalesce(jsonb_array_length(rate_limit_attempts), 0) AS n FROM login_details WHERE email_normalized = $1", [EMAIL])).rows[0]?.n ?? 0, 0, "a busy answer is not a sign-in attempt");
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = $1`, [EMAIL])).rows[0].n, 1, "only the sign-up session exists");
     drain();
     const ok = await h.api.post("/api/auth/login/password", { email: EMAIL, password: TEST_PASSWORD });
     assert.equal(ok.status, 200);
@@ -86,8 +86,8 @@ describe("staff sign-in and password changes under load", () => {
     await h.makeStaff({ email: "admin@example.com", role: "sales" });
     fill();
     assertBusy(await h.api.post("/api/admin/auth/login", { email: "admin@example.com", password: STAFF_PASSWORD }));
-    assert.equal(await count("staff_login_attempts"), 0);
-    assert.equal(await count("staff_sessions"), 0);
+    assert.equal((await pool.query("SELECT coalesce(jsonb_array_length(rate_limit_attempts), 0) AS n FROM login_details WHERE email_normalized = 'admin@example.com'")).rows[0]?.n ?? 0, 0, "staff busy answer is not a sign-in attempt");
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = 'admin@example.com'`)).rows[0].n, 0);
     drain();
     assert.equal((await h.api.post("/api/admin/auth/login", { email: "admin@example.com", password: STAFF_PASSWORD })).status, 200);
   });
@@ -97,7 +97,7 @@ describe("staff sign-in and password changes under load", () => {
     fill();
     assertBusy(await admin.as.post("/api/admin/auth/password", { currentPassword: STAFF_PASSWORD, password: NEW_PASSWORD, confirmPassword: NEW_PASSWORD }));
     drain();
-    assert.equal(await count("staff_login_attempts"), 0);
+    assert.equal((await pool.query("SELECT coalesce(jsonb_array_length(rate_limit_attempts), 0) AS n FROM login_details WHERE email_normalized = 'admin@example.com'")).rows[0]?.n ?? 0, 0, "busy change-password leaves no attempt");
     assert.equal((await h.staffSignIn("admin@example.com", STAFF_PASSWORD)).res.status, 200, "the old password still works");
   });
 

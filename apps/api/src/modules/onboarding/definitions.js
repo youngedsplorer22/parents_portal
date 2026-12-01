@@ -20,8 +20,12 @@ import { PHONE_MAX_LENGTH } from "../validation/rules.js";
 export const TOUR_TYPES = ["domestic", "international"];
 export const PARTICIPANT_ROLES = ["student", "teacher", "team_leader"];
 
-/** Registration role (App.jsx / registrations/validation.js) -> variant. */
-const ROLE_KEYS = { Student: "student", Teacher: "teacher", "Team Leader": "team_leader" };
+/** Registration role (App.jsx / registrations/validation.js) -> variant.
+ *  Accepts both capitalized legacy form ('Student') and lowercase db form ('student'). */
+const ROLE_KEYS = {
+  Student: "student", Teacher: "teacher", "Team Leader": "team_leader",
+  student: "student", teacher: "teacher", team_leader: "team_leader",
+};
 export const roleKey = (registrationRole) => ROLE_KEYS[registrationRole] ?? null;
 
 const NO_FUTURE = "Date can't be in the future.";

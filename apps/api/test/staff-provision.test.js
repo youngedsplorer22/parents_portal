@@ -14,7 +14,7 @@ beforeEach(() => resetTables(pool));
 after(() => pool.end());
 
 const make = (over = {}) => createStaff(pool, passwords, { email: "sales@example.com", name: "Sam Sales", role: "sales", password: PW, ...over });
-const rows = async () => (await pool.query("SELECT * FROM staff_users ORDER BY created_at")).rows;
+const rows = async () => (await pool.query("SELECT * FROM login_details WHERE role NOT IN ('parent', 'system') ORDER BY created_at")).rows;
 const refused = (promise, pattern) =>
   assert.rejects(promise, (err) => err instanceof ProvisionError && pattern.test(err.message));
 
@@ -62,13 +62,16 @@ describe("createStaff: controlled creation (Sales only)", () => {
 describe("disable, enable, set-password", () => {
   it("disabling ends sessions; enabling brings the account back", async () => {
     await make();
-    const { rows: [{ id }] } = await pool.query("SELECT id FROM staff_users");
-    await pool.query("INSERT INTO staff_sessions (staff_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 hour')", [id, "a".repeat(64)]);
+    const { rows: [{ id }] } = await pool.query("SELECT id FROM login_details WHERE role = 'sales'");
+    // Plant a session directly in login_details.sessions JSONB.
+    const fakeSession = { id: "00000000-0000-0000-0000-000000000001", access_token_hash: "a".repeat(64), access_expires_at: new Date(Date.now() + 3600000).toISOString(), idle_expires_at: new Date(Date.now() + 3600000).toISOString(), expires_at: new Date(Date.now() + 86400000).toISOString(), revoke_reason: null, created_at: new Date().toISOString(), refresh_tokens: [] };
+    await pool.query("UPDATE login_details SET sessions = $2::jsonb WHERE id = $1", [id, JSON.stringify([fakeSession])]);
     await setStaffDisabled(pool, { email: "sales@example.com", disabled: true });
-    assert.notEqual((await pool.query("SELECT disabled_at FROM staff_users WHERE id = $1", [id])).rows[0].disabled_at, null);
-    assert.notEqual((await pool.query("SELECT revoked_at FROM staff_sessions")).rows[0].revoked_at, null);
+    assert.notEqual((await pool.query("SELECT disabled_at FROM login_details WHERE id = $1", [id])).rows[0].disabled_at, null);
+    const { rows: [{ sessions }] } = await pool.query("SELECT sessions FROM login_details WHERE id = $1", [id]);
+    assert.equal(sessions[0].revoke_reason, "deactivated");
     await setStaffDisabled(pool, { email: "sales@example.com", disabled: false });
-    assert.equal((await pool.query("SELECT disabled_at FROM staff_users WHERE id = $1", [id])).rows[0].disabled_at, null);
+    assert.equal((await pool.query("SELECT disabled_at FROM login_details WHERE id = $1", [id])).rows[0].disabled_at, null);
     await refused(setStaffDisabled(pool, { email: "ghost@example.com", disabled: true }), /No staff account/);
   });
 
@@ -142,8 +145,12 @@ describe("the provisioning script's prompts", () => {
     await refused(run(["disable"], { db: pool, passwords }), /Usage/);
   });
 
-  it("works as a real process with the password piped on stdin: nothing in argv, nothing printed", async () => {
+  it("works as a real process with the password piped on stdin: nothing in argv, nothing printed", async (t) => {
     const url = process.env.TEST_DATABASE_URL;
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)) {
+      t.skip("staff.js enforces localhost-only DATABASE_URL; skipped for remote test database");
+      return;
+    }
     const script = fileURLToPath(new URL("../scripts/staff.js", import.meta.url));
     const child = spawn(process.execPath, [script, "create", "sales"], {
       env: { PATH: process.env.PATH, DATABASE_URL: url },

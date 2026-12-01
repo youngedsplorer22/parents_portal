@@ -25,7 +25,7 @@ export function createPasswordResetService({ db, emailOtp, passwords, sender, lo
   const throttle = createLoginThrottle({ db, config: loginConfig });
 
   async function hasAccount(email) {
-    const { rowCount } = await db.query("SELECT 1 FROM parent_registrations WHERE email_normalized = $1", [email]);
+    const { rowCount } = await db.query("SELECT 1 FROM login_details WHERE email_normalized = $1 AND role = 'parent' AND disabled_at IS NULL", [email]);
     return rowCount > 0;
   }
   const deliveryFor = async (email) => ((await hasAccount(email)) ? "background" : "none");
@@ -62,23 +62,25 @@ export function createPasswordResetService({ db, emailOtp, passwords, sender, lo
 
       const token = await emailOtp.consumeVerificationTokenIn(client, { email, purpose: PURPOSE, token: verificationToken });
       if (!token) throw verificationRequiredError();
-      const { rows } = await client.query("SELECT id FROM parent_registrations WHERE email_normalized = $1", [email]);
+      const { rows } = await client.query("SELECT id FROM login_details WHERE email_normalized = $1 AND role = 'parent'", [email]);
       if (!rows[0]) throw verificationRequiredError();
-      const registrationId = rows[0].id;
+      const loginId = rows[0].id;
 
       // After the token check on purpose: a request without a valid token costs no hashing.
       const passwordHash = await passwords.hash(password, { ticket });
       await client.query(
-        `INSERT INTO password_credentials (registration_id, password_hash)
-         VALUES ($1, $2)
-         ON CONFLICT (registration_id) DO UPDATE
-           SET password_hash = EXCLUDED.password_hash, changed_at = clock_timestamp()`,
-        [registrationId, passwordHash],
+        "UPDATE login_details SET password_hash = $2, updated_at = clock_timestamp() WHERE id = $1",
+        [loginId, passwordHash],
       );
       // Every browser signed in as this account is signed out.
       await client.query(
-        "UPDATE auth_sessions SET revoked_at = clock_timestamp(), revoke_reason = 'password_reset' WHERE registration_id = $1 AND revoked_at IS NULL",
-        [registrationId],
+        `UPDATE login_details
+           SET sessions = (
+             SELECT COALESCE(jsonb_agg(CASE WHEN s->>'revoke_reason' IS NULL THEN s || jsonb_build_object('revoke_reason', 'password_reset') ELSE s END), '[]'::jsonb)
+             FROM jsonb_array_elements(sessions) s
+           ), updated_at = clock_timestamp()
+         WHERE id = $1`,
+        [loginId],
       );
       // Any other verified-but-unused reset authorisation for this email dies with this one.
       await client.query(

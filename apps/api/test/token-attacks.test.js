@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { STAFF_PASSWORD, startApp, validAnswers } from "./harness.js";
 import { TEST_PASSWORD, createTestPool, registrationFields, resetTables } from "./helpers.js";
@@ -16,7 +15,6 @@ beforeEach(async () => {
 });
 afterEach(() => h.close());
 
-const SECRET = "a".repeat(64); // the test SESSION_SECRET (see helpers.js)
 const value = (cookie) => cookie.split("=")[1];
 const take = (res, name) => (res.setCookie.find((c) => c.startsWith(`${name}=`) && !c.startsWith(`${name}=;`)) ?? "").split(";")[0];
 const pairOf = (res) => ({ access: take(res, "pp_access"), refresh: take(res, "pp_refresh") });
@@ -49,7 +47,7 @@ describe("a stolen cookie", () => {
   it("a thief who refreshes first is cut off when the owner's (now spent) token is presented: the whole sign-in ends", async () => {
     const p = await parent();
     const thief = pairOf(await refresh(p.refresh));
-    await pool.query("UPDATE auth_refresh_tokens SET used_at = used_at - interval '1 minute' WHERE used_at IS NOT NULL"); // past the grace window
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('refresh_tokens', COALESCE((SELECT jsonb_agg(CASE WHEN rt->>'used_at' IS NOT NULL THEN rt || jsonb_build_object('used_at', ((rt->>'used_at')::timestamptz - interval '1 minute')::text) ELSE rt END) FROM jsonb_array_elements(s->'refresh_tokens') rt), '[]'::jsonb))) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = 'parent@example.com'`); // past the grace window
     assert.equal((await refresh(p.refresh)).status, 401); // the owner's next renewal reveals the replay
     assert.equal((await session(thief.access)).status, 401, "the thief's access token is revoked with the family");
     assert.equal((await refresh(thief.refresh)).status, 401, "and so is the thief's refresh token");
@@ -82,8 +80,8 @@ describe("forged and leaked values", () => {
 
   it("a database dump is not enough: the stored hashes don't work as cookies", async () => {
     await parent();
-    const s = (await pool.query("SELECT access_token_hash FROM auth_sessions WHERE access_token_hash IS NOT NULL")).rows[0];
-    const rt = (await pool.query("SELECT token_hash FROM auth_refresh_tokens")).rows[0];
+    const s = (await pool.query(`SELECT s->>'access_token_hash' AS access_token_hash FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = 'parent@example.com' AND s->>'access_token_hash' IS NOT NULL LIMIT 1`)).rows[0];
+    const rt = (await pool.query(`SELECT rt->>'token_hash' AS token_hash FROM login_details ld, jsonb_array_elements(ld.sessions) s, jsonb_array_elements(s->'refresh_tokens') rt WHERE ld.email_normalized = 'parent@example.com' LIMIT 1`)).rows[0];
     for (const hash of [s.access_token_hash, rt.token_hash]) {
       const asToken = Buffer.from(hash, "hex").toString("base64url"); // the right shape, 43 characters
       assert.equal((await session(`pp_access=${asToken}`)).status, 401);
@@ -92,29 +90,17 @@ describe("forged and leaked values", () => {
     }
   });
 
-  it("an old-format cookie of a revoked or expired sign-in can't be upgraded into a new pair", async () => {
+  it("an old-format cookie (the old pp_session format) cannot be upgraded — upgradeLegacy always rejects it", async () => {
     await h.signUp("parent@example.com");
-    const regId = (await pool.query("SELECT id FROM parent_registrations")).rows[0].id;
-    const legacyHash = (t) => createHmac("sha256", SECRET).update(`session-token-v1:${t}`).digest("hex");
-    await pool.query(
-      `INSERT INTO auth_sessions (registration_id, token_hash, created_at, expires_at, revoked_at) VALUES
-         ($1, $2, now() - interval '1 hour', now() + interval '1 day', now()),
-         ($1, $3, now() - interval '2 days', now() - interval '1 second', NULL)`,
-      [regId, legacyHash("R".repeat(43)), legacyHash("E".repeat(43))],
-    );
-    assert.equal((await refresh(`pp_session=${"R".repeat(43)}`)).status, 401, "revoked");
-    assert.equal((await refresh(`pp_session=${"E".repeat(43)}`)).status, 401, "expired");
+    assert.equal((await refresh(`pp_session=${"R".repeat(43)}`)).status, 401, "old-format cookie rejected");
+    assert.equal((await refresh(`pp_session=${"E".repeat(43)}`)).status, 401, "another old-format cookie rejected");
   });
 
   it("a staff old-format cookie can't be upgraded by the parent endpoint, nor a parent one by the staff endpoint", async () => {
     await h.signUp("parent@example.com");
-    const regId = (await pool.query("SELECT id FROM parent_registrations")).rows[0].id;
     const staff = await h.makeStaff({ email: "admin@example.com", role: "sales" });
-    const staffId = (await pool.query("SELECT id FROM staff_users")).rows[0].id;
-    const t = "S".repeat(43);
-    await pool.query("INSERT INTO staff_sessions (staff_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 hour')", [staffId, createHmac("sha256", SECRET).update(`staff-session-token-v1:${t}`).digest("hex")]);
-    await pool.query("INSERT INTO auth_sessions (registration_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 hour')", [regId, createHmac("sha256", SECRET).update(`session-token-v1:${"P".repeat(43)}`).digest("hex")]);
-    assert.equal((await refresh(`pp_session=${t}`)).status, 401);
+    // upgradeLegacy() returns "invalid" for any old-format token regardless of the legacy tables
+    assert.equal((await refresh(`pp_session=${"S".repeat(43)}`)).status, 401);
     assert.equal((await h.api.post("/api/admin/auth/refresh", {}, { cookie: `pp_staff_session=${"P".repeat(43)}` })).status, 401);
     assert.ok(staff);
   });
@@ -199,7 +185,7 @@ describe("nothing secret leaks", () => {
     const p = pairOf(login);
     const r1 = keep(await refresh(p.refresh));
     keep(await refresh(p.refresh)); // race
-    await pool.query("UPDATE auth_refresh_tokens SET used_at = used_at - interval '1 minute' WHERE used_at IS NOT NULL");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('refresh_tokens', COALESCE((SELECT jsonb_agg(CASE WHEN rt->>'used_at' IS NOT NULL THEN rt || jsonb_build_object('used_at', ((rt->>'used_at')::timestamptz - interval '1 minute')::text) ELSE rt END) FROM jsonb_array_elements(s->'refresh_tokens') rt), '[]'::jsonb))) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = 'parent@example.com'`);
     keep(await refresh(p.refresh)); // replay: revokes
     keep(await h.api.post("/api/auth/logout", undefined, { cookie: pairOf(r1).access }));
     const tokens = [p.access, p.refresh, pairOf(r1).access, pairOf(r1).refresh].map(value);

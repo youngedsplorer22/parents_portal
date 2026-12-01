@@ -58,13 +58,14 @@ describe("Sales may use only the itinerary routes: every other staff address doe
     ["put", "/api/admin/portal-deployments/domestic_none", { tripId: tripA.id }],
   ];
   it("a Sales user gets 404 NOT_FOUND on every one of them (there is no such route), and nothing changes", async () => {
-    const before = { schools: await count("schools"), trips: await count("trips"), staff: await count("staff_users") };
+    const countStaff = async () => (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role != 'parent'")).rows[0].n;
+    const before = { schools: await count("schools"), trips: await count("trips"), staff: await countStaff() };
     for (const [method, path, body] of refused()) {
       const res = await salesA.as[method === "delete" ? "del" : method](path, body);
       assert.equal(res.status, 404, `${method} ${path} -> ${res.status} ${JSON.stringify(res.body)}`);
       assert.equal(res.body.error.code, "NOT_FOUND");
     }
-    assert.deepEqual(before, { schools: await count("schools"), trips: await count("trips"), staff: await count("staff_users") });
+    assert.deepEqual(before, { schools: await count("schools"), trips: await count("trips"), staff: await countStaff() });
     const [t] = (await pool.query("SELECT title, status, public_registration FROM trips WHERE id = $1", [tripA.id])).rows;
     assert.deepEqual(t, { title: "Jaipur 2027", status: "draft", public_registration: false });
   });
@@ -88,7 +89,7 @@ describe("Sales reach only the deployment-configured trip", () => {
   beforeEach(async () => {
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
     // Both Sales users are explicitly assigned to tripA; this is the new many-to-many authorization model.
-    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]], templateKey: "domestic_none" });
+    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]] });
   });
 
   it("lists the deployment-configured trip, with just what an itinerary editor needs; both assigned Sales users see it", async () => {
@@ -116,7 +117,7 @@ describe("Sales reach only the deployment-configured trip", () => {
 describe("itinerary items", () => {
   beforeEach(async () => {
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [tripA.id]);
-    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]], templateKey: "domestic_none" });
+    await syncSchoolDetails(pool, tripA.id, { isDeployed: true, salesIds: [ids["sales-a@example.com"], ids["sales-b@example.com"]] });
   });
 
   it("Sales add and edit items on the deployment-configured trip, in day order, with the author and times recorded", async () => {
@@ -203,11 +204,12 @@ describe("Sales accounts come only from the admin's list (nothing a visitor does
   it("an email that is not on the list cannot sign in, and cannot set a password to get on it", async () => {
     const login = await h.api.post("/api/admin/auth/login", { email: "stranger@example.com", password: "Whatever-pass-1!" });
     assert.equal(login.status, 401);
-    const before = await count("staff_users");
+    const countStaff2 = async () => (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role != 'parent'")).rows[0].n;
+    const before = await countStaff2();
     await h.api.post("/api/admin/auth/password/request", { email: "stranger@example.com" });
     const confirm = await h.api.post("/api/admin/auth/password/confirm", { email: "stranger@example.com", verificationToken: "x".repeat(43), password: "Brand-new-pass-12!", confirmPassword: "Brand-new-pass-12!" });
     assert.ok(confirm.status >= 400);
-    assert.equal(await count("staff_users"), before);
+    assert.equal(await countStaff2(), before);
   });
 
   it("registering as a parent with that email gives no staff access", async () => {
@@ -215,7 +217,7 @@ describe("Sales accounts come only from the admin's list (nothing a visitor does
     await h.api.post("/api/registrations", { ...registrationFields("stranger@example.com", { role: "Teacher" }), verificationToken });
     assert.equal((await h.api.get("/api/admin/itinerary/trips")).status, 401);
     assert.equal((await h.api.post("/api/admin/auth/login", { email: "stranger@example.com", password: "Whatever-pass-1!" })).status, 401);
-    assert.equal(await count("staff_users"), 2);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role NOT IN ('parent', 'system')")).rows[0].n, 2);
   });
 
   it("the admin's staff API can create only Sales accounts, never an admin", async () => {

@@ -17,10 +17,13 @@ export function createTestPool() {
 }
 
 export async function resetTables(pool) {
-  const sql = "TRUNCATE audit_log, trip_link_lookups, trip_live_locations, trip_enrolments, trip_links, trips, schools, staff_login_attempts, staff_sessions, staff_users, onboarding_forms, auth_sessions, password_login_attempts, parent_registrations, email_otps, email_verification_tokens, drive_folders, registration_pdfs, school_details, onboarding_details, login_details CASCADE";
+  const truncate = "TRUNCATE audit_log, trip_link_lookups, trip_live_locations, trip_enrolments, trip_links, trips, schools, staff_login_attempts, staff_sessions, staff_users, onboarding_forms, auth_sessions, password_login_attempts, parent_registrations, email_otps, email_verification_tokens, drive_folders, registration_pdfs, school_details, onboarding_details, login_details CASCADE";
+  const restoreSentinel = "INSERT INTO login_details (email_normalized, role, first_name, last_name, disabled_at, rate_limit_state) VALUES ('_ratelimit_@internal.invalid', 'system', 'Rate Limit', 'Sentinel', '-infinity'::timestamptz, '{\"ip\":{}}') ON CONFLICT (email_normalized) DO NOTHING";
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      return await pool.query(sql);
+      await pool.query(truncate);
+      await pool.query(restoreSentinel);
+      return;
     } catch (err) {
       // Retry on deadlock or TCP timeout (Railway proxy drops idle connections)
       if (attempt < 4 && (err.code === "40P01" || err.code === "ETIMEDOUT" || err.code === "ECONNRESET")) continue;
@@ -163,15 +166,13 @@ export const ACK = Object.freeze({ declarationAccepted: true, declarationVersion
  * Call this after insertSchoolDetails or after any test that uses the new authorization model.
  * `salesIds` are staff_users.id values to assign.
  */
-export async function syncSchoolDetails(pool, tripId, { isDeployed = true, salesIds = [], templateKey = null } = {}) {
+export async function syncSchoolDetails(pool, tripId, { isDeployed = true, salesIds = [] } = {}) {
   const salesLiteral = salesIds.length
     ? `ARRAY[${salesIds.map((_, i) => `$${i + 2}`).join(",")}]::uuid[]`
     : "'{}'::uuid[]";
-  const params = [isDeployed, ...salesIds, tripId, templateKey];
-  const tkParam = `$${salesIds.length + 3}`;
+  const params = [isDeployed, ...salesIds, tripId];
   await pool.query(
     `UPDATE school_details SET is_deployed = $1, sales_assigned = ${salesLiteral},
-        template_key = CASE WHEN $1 THEN ${tkParam} ELSE NULL END,
         updated_at = clock_timestamp()
        FROM trips t JOIN schools s ON s.id = t.school_id
       WHERE t.id = $${salesIds.length + 2}

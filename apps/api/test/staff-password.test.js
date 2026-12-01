@@ -22,7 +22,7 @@ afterEach(() => h.close());
 after(() => pool.end());
 
 const addPending = async (email = PENDING, name = "New Hire") => (await dev.as.post("/api/admin/staff", { email, name })).body.staff;
-const row = async (email) => (await pool.query("SELECT * FROM staff_users WHERE email_normalized = $1", [email])).rows[0];
+const row = async (email) => (await pool.query("SELECT * FROM login_details WHERE email_normalized = $1 AND role != 'parent'", [email])).rows[0];
 const request = (email) => h.api.post("/api/admin/auth/password/request", { email });
 const settle = () => new Promise((r) => setTimeout(r, 60)); // background delivery
 const getToken = async (email) => {
@@ -76,7 +76,7 @@ describe("first-time setup of a pending account", () => {
   });
 
   it("an old ADMIN row gets no code and cannot set a password: only Sales accounts are on the allowlist", async () => {
-    await pool.query("INSERT INTO staff_users (email_normalized, display_name, role) VALUES ('aniket@example.com', 'Aniket Singh', 'admin')");
+    await pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ('aniket@example.com', 'Aniket', 'Singh', 'teacher')");
     const sentBefore = h.sender.sent.length;
     await h.api.post("/api/admin/auth/password/request", { email: "aniket@example.com" });
     await new Promise((r) => setTimeout(r, 80));
@@ -399,7 +399,7 @@ describe("backend authorization covers every staff route", () => {
 
 describe("what IT can safely do in SQL (migration 012)", () => {
   it("a row with only email, name and role is a valid PENDING account, and cannot sign in", async () => {
-    await pool.query("INSERT INTO staff_users (email_normalized, display_name, role) VALUES ('it.added@example.com', 'IT Added', 'sales')");
+    await pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ('it.added@example.com', 'IT', 'Added', 'sales')");
     const stored = await row("it.added@example.com");
     assert.equal(stored.password_hash, null);
     assert.equal(stored.disabled_at, null);
@@ -409,14 +409,14 @@ describe("what IT can safely do in SQL (migration 012)", () => {
   });
 
   it("the table still refuses bad rows: a made-up hash, an upper-case email, an unknown role", async () => {
-    const insert = (email, role, hash) => pool.query("INSERT INTO staff_users (email_normalized, display_name, role, password_hash) VALUES ($1, 'X', $2, $3)", [email, role, hash]);
-    await assert.rejects(insert("a@example.com", "sales", "plaintext-password"), (e) => e.constraint === "staff_users_hash_chk");
-    await assert.rejects(insert("A@Example.com", "sales", null), (e) => e.constraint === "staff_users_email_chk");
-    await assert.rejects(insert("b@example.com", "root", null), (e) => e.constraint === "staff_users_role_chk");
-    await assert.rejects(insert("admin@example.com", "sales", null), (e) => e.constraint === "staff_users_email_key");
+    const insert = (email, role, hash) => pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role, password_hash) VALUES ($1, 'X', 'Y', $2, $3)", [email, role, hash]);
+    await assert.rejects(insert("a@example.com", "sales", "plaintext-password"), (e) => e.constraint === "login_details_password_hash_chk");
+    await assert.rejects(insert("A@Example.com", "sales", null), (e) => e.constraint === "login_details_email_chk");
+    await assert.rejects(insert("b@example.com", "root", null), (e) => e.constraint === "login_details_role_chk");
+    await assert.rejects(insert("admin@example.com", "sales", null), (e) => e.constraint === "login_details_email_key");
   });
 
-  it("existing accounts are untouched: the admin made before the migration keeps its hash and signs in", async () => {
+  it("existing accounts are untouched: the sales account made before the test keeps its hash and signs in", async () => {
     assert.match((await row("admin@example.com")).password_hash, /^scrypt\$/);
     assert.equal((await h.staffSignIn("admin@example.com", STAFF_PASSWORD)).res.status, 200);
   });

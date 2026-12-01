@@ -121,7 +121,7 @@ describe("staff roles", () => {
     }
     const unchanged = await pool.query("SELECT name FROM schools WHERE id = $1", [school.id]);
     assert.equal(unchanged.rows[0].name, "Greenfield Public School");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM staff_users WHERE email_normalized = 'x@example.com'")).rows[0].n, 0, "no staff account was created");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE email_normalized = 'x@example.com' AND role != 'parent'")).rows[0].n, 0, "no staff account was created");
   });
 
   it("a salesperson reaches only the deployment-configured itinerary, and no school or trip management routes", async () => {
@@ -130,8 +130,8 @@ describe("staff roles", () => {
     const ownTrip = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "One Trip", tourType: "domestic", paymentMode: "none" })).body.trip;
     // Bind ownTrip as the deployment-configured trip; explicitly assign both Sales users (many-to-many model).
     await pool.query("INSERT INTO portal_deployments (template_key, trip_id) VALUES ('domestic_none', $1)", [ownTrip.id]);
-    const { rows: saleRows } = await pool.query("SELECT id FROM staff_users WHERE role = 'sales' AND disabled_at IS NULL");
-    await syncSchoolDetails(pool, ownTrip.id, { isDeployed: true, templateKey: "domestic_none", salesIds: saleRows.map((r) => r.id) });
+    const { rows: saleRows } = await pool.query("SELECT id FROM login_details WHERE role = 'sales' AND disabled_at IS NULL");
+    await syncSchoolDetails(pool, ownTrip.id, { isDeployed: true, salesIds: saleRows.map((r) => r.id) });
     assert.equal((await one.as.get(`/api/admin/trips/${ownTrip.id}/itinerary`)).status, 200);
     assert.equal((await two.as.get(`/api/admin/trips/${ownTrip.id}/itinerary`)).status, 200, "both assigned Sales users see the deployed trip");
     // Schools, trips and admin routes are still inaccessible to any Sales user

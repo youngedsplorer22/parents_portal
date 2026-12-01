@@ -14,7 +14,7 @@ export { requireRole, requireStaff, sameOriginForWrites };
  *   gate - the work gate shared by everything that hashes passwords (optional; see auth/work-gate.js)
  */
 export function createStaffModule({ db, config, emailOtp, sender, logger, gate }) {
-  const service = createStaffAuthService({ db, config, gate, logger });
+  const service = createStaffAuthService({ db, config, gate, logger, emailOtp });
   const passwordService = createStaffPasswordService({
     db, emailOtp, passwords: service.passwords, sender, logger, loginConfig: config.login,
   });

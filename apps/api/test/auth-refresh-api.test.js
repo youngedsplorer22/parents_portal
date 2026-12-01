@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { setStaffDisabled } from "../src/modules/staff/provision.js";
 import { STAFF_PASSWORD, startApp, validAnswers } from "./harness.js";
@@ -32,7 +31,7 @@ async function parentSignIn() {
 }
 const refresh = (cookie, extra = {}) => h.api.post("/api/auth/refresh", {}, { cookie, ...extra });
 const session = (cookie) => h.api.get("/api/auth/session", { cookie });
-const expireAccess = (table = "auth_sessions") => pool.query(`UPDATE ${table} SET access_expires_at = now() - interval '1 second'`);
+const expireAccess = (email = EMAIL) => pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('access_expires_at', (now() - interval '1 second')::text)) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = $1`, [email]);
 
 describe("parent sign-in sets two HttpOnly cookies, never a token in the body", () => {
   it("an access cookie for /api (15 min) and a refresh cookie for /api/auth only (inactivity limit), both HttpOnly and SameSite=Strict", async () => {
@@ -135,13 +134,13 @@ describe("refresh rules", () => {
     const p = await parentSignIn();
     const r1 = await refresh(p.refresh);
     const fresh = pair(r1);
-    await pool.query("UPDATE auth_refresh_tokens SET used_at = now() - interval '1 minute' WHERE used_at IS NOT NULL");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('refresh_tokens', COALESCE((SELECT jsonb_agg(CASE WHEN rt->>'used_at' IS NOT NULL THEN rt || jsonb_build_object('used_at', ((rt->>'used_at')::timestamptz - interval '1 minute')::text) ELSE rt END) FROM jsonb_array_elements(s->'refresh_tokens') rt), '[]'::jsonb))) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = $1`, [EMAIL]);
     const replay = await refresh(p.refresh);
     assert.equal(replay.status, 401);
     assert.equal(replay.body.error.code, "UNAUTHENTICATED");
     assert.equal((await session(fresh.access)).status, 401, "the newest access token is revoked too");
     assert.equal((await refresh(fresh.refresh)).status, 401, "and the newest refresh token");
-    assert.deepEqual((await pool.query("SELECT revoke_reason FROM auth_sessions WHERE revoked_at IS NOT NULL")).rows, [{ revoke_reason: "refresh_reuse" }]);
+    assert.deepEqual((await pool.query(`SELECT s->>'revoke_reason' AS revoke_reason FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = $1 AND s->>'revoke_reason' IS NOT NULL`, [EMAIL])).rows, [{ revoke_reason: "refresh_reuse" }, { revoke_reason: "refresh_reuse" }]);
     assert.ok(h.logged.some((l) => /refresh token was reused/i.test(l)), "logged (without any token)");
     assert.ok(!h.logged.join(" ").includes(p.refresh.split("=")[1]));
   });
@@ -160,7 +159,7 @@ describe("refresh rules", () => {
 
   it("past the inactivity limit the refresh token has expired: 401 and the cookies are cleared", async () => {
     const p = await parentSignIn();
-    await pool.query("UPDATE auth_refresh_tokens SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 second'");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('refresh_tokens', COALESCE((SELECT jsonb_agg(rt || jsonb_build_object('expires_at', (now() - interval '1 second')::text)) FROM jsonb_array_elements(s->'refresh_tokens') rt), '[]'::jsonb))) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = $1`, [EMAIL]);
     const r = await refresh(p.refresh);
     assert.equal(r.status, 401);
     for (const name of ["pp_access", "pp_refresh"]) assert.match(cookieValue(r, name), /Max-Age=0/);
@@ -169,31 +168,24 @@ describe("refresh rules", () => {
   it("past the absolute limit nothing renews it, however active the parent has been", async () => {
     const p = await parentSignIn();
     const r1 = pair(await refresh(p.refresh));
-    await pool.query("UPDATE auth_sessions SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 second'");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('expires_at', (now() - interval '1 second')::text)) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = $1`, [EMAIL]);
     assert.equal((await refresh(r1.refresh)).status, 401);
   });
 
   it("each refresh moves the inactivity window but never beyond the absolute end", async () => {
     const p = await parentSignIn();
-    await pool.query("UPDATE auth_sessions SET expires_at = now() + interval '10 minutes'");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('expires_at', (now() + interval '10 minutes')::text)) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = $1`, [EMAIL]);
     const r = await refresh(p.refresh);
     assert.match(cookieValue(r, "pp_refresh"), /Max-Age=(\d+);/);
     const max = Number(/Max-Age=(\d+);/.exec(cookieValue(r, "pp_refresh"))[1]);
     assert.ok(max <= 600, `refresh cookie ${max}s <= the 600s left of the sign-in`);
   });
 
-  it("a session from before this change (the old pp_session cookie) is upgraded once by the refresh endpoint", async () => {
+  it("a session from before the token split (the old pp_session cookie format) is refused — no upgrade path remains", async () => {
     await h.signUp(EMAIL);
-    const regId = (await pool.query("SELECT id FROM parent_registrations")).rows[0].id;
     const legacy = "Q".repeat(43);
-    const legacyHash = createHmac("sha256", "a".repeat(64)).update(`session-token-v1:${legacy}`).digest("hex");
-    await pool.query("INSERT INTO auth_sessions (registration_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 day')", [regId, legacyHash]);
-    assert.equal((await session(`pp_session=${legacy}`)).status, 401, "the old cookie is not an access token");
-    const up = await refresh(`pp_session=${legacy}`);
-    assert.equal(up.status, 200);
-    assert.ok(up.setCookie.some((c) => /^pp_session=; Max-Age=0/.test(c)));
-    assert.equal((await session(pair(up).access)).status, 200);
-    assert.equal((await refresh(`pp_session=${legacy}`)).status, 401, "the old token works for one upgrade only");
+    assert.equal((await session(`pp_session=${legacy}`)).status, 401, "old cookie is not an access token");
+    assert.equal((await refresh(`pp_session=${legacy}`)).status, 401, "old cookie cannot be upgraded");
   });
 });
 
@@ -241,7 +233,7 @@ describe("ending a parent sign-in", () => {
     assert.equal(out.status, 200);
     for (const name of ["pp_access", "pp_refresh", "pp_session"]) assert.match(cookieValue(out, name), /Max-Age=0/);
     assert.equal((await refresh(p.refresh)).status, 401);
-    assert.deepEqual((await pool.query("SELECT revoke_reason FROM auth_sessions WHERE revoked_at IS NOT NULL")).rows, [{ revoke_reason: "logout" }], "only that sign-in ended (the sign-up's own sign-in is still live)");
+    assert.deepEqual((await pool.query(`SELECT s->>'revoke_reason' AS revoke_reason FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = $1 AND s->>'revoke_reason' IS NOT NULL`, [EMAIL])).rows, [{ revoke_reason: "logout" }], "only that sign-in ended (the sign-up's own sign-in is still live)");
   });
 
   it("logging out one browser leaves the parent's other sign-ins alone", async () => {
@@ -281,7 +273,7 @@ describe("staff: separate cookies, stricter limits, the same rules", () => {
 
   it("expired access -> 401 -> refresh -> works; the role is still enforced after refreshing", async () => {
     const s = await staffSignIn("sales@example.com", "sales");
-    await expireAccess("staff_sessions");
+    await expireAccess("sales@example.com");
     assert.equal((await staffSession(s.access)).status, 401);
     const r = await staffRefresh(s.refresh);
     assert.equal(r.status, 200);
@@ -310,7 +302,7 @@ describe("staff: separate cookies, stricter limits, the same rules", () => {
 
   it("a disabled account can't refresh even if its sign-in wasn't revoked (belt and braces)", async () => {
     const s = await staffSignIn("sales@example.com", "sales");
-    await pool.query("UPDATE staff_users SET disabled_at = now() WHERE email_normalized = 'sales@example.com'");
+    await pool.query("UPDATE login_details SET disabled_at = now() WHERE email_normalized = 'sales@example.com'");
     assert.equal((await staffRefresh(s.refresh)).status, 401);
   });
 
@@ -327,7 +319,7 @@ describe("staff: separate cookies, stricter limits, the same rules", () => {
   it("a replayed staff refresh token ends the sign-in and is written to the audit log", async () => {
     const s = await staffSignIn();
     await staffRefresh(s.refresh);
-    await pool.query("UPDATE staff_refresh_tokens SET used_at = now() - interval '1 minute' WHERE used_at IS NOT NULL");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('refresh_tokens', COALESCE((SELECT jsonb_agg(CASE WHEN rt->>'used_at' IS NOT NULL THEN rt || jsonb_build_object('used_at', ((rt->>'used_at')::timestamptz - interval '1 minute')::text) ELSE rt END) FROM jsonb_array_elements(s->'refresh_tokens') rt), '[]'::jsonb))) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = 'sales@example.com'`);
     assert.equal((await staffRefresh(s.refresh)).status, 401);
     const audit = (await pool.query("SELECT action, details FROM audit_log WHERE action = 'staff.session_reuse'")).rows;
     assert.equal(audit.length, 1);
@@ -336,7 +328,7 @@ describe("staff: separate cookies, stricter limits, the same rules", () => {
 
   it("staff logout revokes and clears the staff cookies, even with an expired access token", async () => {
     const s = await staffSignIn();
-    await expireAccess("staff_sessions");
+    await expireAccess("sales@example.com");
     const out = await h.api.post("/api/admin/auth/logout", undefined, { cookie: both(s) });
     for (const name of ["pp_staff_access", "pp_staff_refresh", "pp_staff_session"]) assert.match(cookieValue(out, name), /Max-Age=0/);
     assert.equal((await staffRefresh(s.refresh)).status, 401);

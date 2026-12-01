@@ -28,9 +28,17 @@ afterEach(async () => {
 after(() => pool.end());
 
 const passwordLogin = (email, password, app = h, opts) => app.api.post("/api/auth/login/password", { email, password }, opts);
-const credentialRows = async () => (await pool.query("SELECT * FROM password_credentials")).rows;
-const attemptRows = async () => (await pool.query("SELECT * FROM password_login_attempts")).rows;
-const sessionCount = async () => (await pool.query("SELECT count(*)::int AS n FROM auth_sessions")).rows[0].n;
+const credentialRows = async () => (await pool.query("SELECT id AS registration_id, password_hash FROM login_details WHERE role = 'parent' AND password_hash IS NOT NULL")).rows;
+const attemptRows = async () => {
+  const { rows } = await pool.query(
+    `SELECT jsonb_array_elements_text(rate_limit_attempts) AS ts
+     FROM login_details WHERE email_normalized = $1 AND role = 'parent'
+     AND jsonb_typeof(rate_limit_attempts) = 'array'`,
+    [EMAIL],
+  );
+  return rows;
+};
+const sessionCount = async () => (await pool.query(`SELECT count(*)::int AS n FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = $1`, [EMAIL])).rows[0].n;
 
 describe("password hashing (scrypt)", () => {
   const hasher = createPasswordHasher({ cost: TEST_SCRYPT_COST });
@@ -132,7 +140,8 @@ describe("registration with a password", () => {
     assert.equal(cred.registration_id, registrationId);
     assert.match(cred.password_hash, /^scrypt\$/);
     const everything = JSON.stringify(
-      (await Promise.all(["password_credentials", "parent_registrations", "auth_sessions", "email_otps", "email_verification_tokens"].map((t) => pool.query(`SELECT * FROM ${t}`)))).map((r) => r.rows),
+      (await Promise.all(["parent_registrations", "email_otps", "email_verification_tokens"].map((t) => pool.query(`SELECT * FROM ${t}`)))).map((r) => r.rows)
+        .concat([(await pool.query("SELECT sessions FROM login_details WHERE email_normalized = $1", [EMAIL])).rows]),
     );
     assert.ok(!everything.includes(TEST_PASSWORD), "the plain password is stored nowhere");
 
@@ -220,7 +229,7 @@ describe("POST /api/auth/login/password", () => {
     const cookie = h.cookieOf(res);
     assert.equal((await h.api.get("/api/auth/session", { cookie })).status, 200);
     assert.equal((await h.api.get("/api/onboarding", { cookie })).status, 200, "the existing onboarding works with this session");
-    const stored = (await pool.query("SELECT token_hash FROM auth_sessions ORDER BY created_at DESC LIMIT 1")).rows[0].token_hash;
+    const stored = (await pool.query(`SELECT s->>'access_token_hash' AS token_hash FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = $1 LIMIT 1`, [EMAIL])).rows[0].token_hash;
     assert.notEqual(stored, cookie.split("=")[1]);
   });
 
@@ -230,7 +239,7 @@ describe("POST /api/auth/login/password", () => {
 
   it("answers a wrong password, an unknown email and an account with no password identically", async () => {
     await h.signUp("legacy@example.com");
-    await pool.query("DELETE FROM password_credentials WHERE registration_id = (SELECT id FROM parent_registrations WHERE email_normalized = 'legacy@example.com')");
+    await pool.query("UPDATE login_details SET password_hash = NULL WHERE email_normalized = 'legacy@example.com'");
 
     const results = [
       await passwordLogin(EMAIL, WRONG),
@@ -280,7 +289,7 @@ describe("email code login is unchanged", () => {
 
   it("still works for an existing account that has no password", async () => {
     await h.signUp(EMAIL);
-    await pool.query("DELETE FROM password_credentials");
+    await pool.query("UPDATE login_details SET password_hash = NULL WHERE role = 'parent'");
     const { res } = await h.logIn(EMAIL);
     assert.equal(res.status, 200);
     assert.equal((await passwordLogin(EMAIL, TEST_PASSWORD)).status, 401);
@@ -318,7 +327,15 @@ describe("password sign-in rate limiting", () => {
   it("lets attempts through again once they age out of the window", async () => {
     for (let i = 0; i < 5; i++) await passwordLogin(EMAIL, WRONG);
     assert.equal((await passwordLogin(EMAIL, TEST_PASSWORD)).status, 429);
-    await pool.query("UPDATE password_login_attempts SET created_at = created_at - interval '16 minutes'");
+    await pool.query(
+      `UPDATE login_details
+         SET rate_limit_attempts = (
+           SELECT jsonb_agg(to_jsonb((ts::timestamptz - interval '16 minutes')::text))
+           FROM jsonb_array_elements_text(rate_limit_attempts) ts
+         )
+       WHERE email_normalized = $1 AND role != 'system'`,
+      [EMAIL],
+    );
     assert.equal((await passwordLogin(EMAIL, TEST_PASSWORD)).status, 200);
   });
 

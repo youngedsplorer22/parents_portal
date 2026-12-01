@@ -72,7 +72,8 @@ describe("signing in to the app", () => {
     assert.deepEqual(r.body.user, { email: "lead@example.com", firstName: "Asha", lastName: "Rao", role: "Team Leader" });
     assert.equal(r.setCookie.length, 0);
     assert.equal(r.headers.get("cache-control"), "no-store");
-    const stored = JSON.stringify((await pool.query("SELECT * FROM auth_sessions, auth_refresh_tokens")).rows);
+    const { rows: [{ sessions: storedSessions }] } = await pool.query("SELECT sessions FROM login_details WHERE email_normalized = 'lead@example.com'");
+    const stored = JSON.stringify(storedSessions);
     assert.ok(!stored.includes(r.body.accessToken) && !stored.includes(r.body.refreshToken), "only hashes are stored");
   });
 
@@ -115,7 +116,7 @@ describe("tokens: renewal, logout, expiry", () => {
     assert.notEqual(r.body.accessToken, t.accessToken);
     assert.equal((await mget(t.accessToken, "/me")).status, 401, "the old access token is replaced");
     assert.equal((await mget(r.body.accessToken, "/me")).status, 200);
-    await pool.query("UPDATE auth_refresh_tokens SET used_at = used_at - interval '1 minute' WHERE used_at IS NOT NULL");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('refresh_tokens', COALESCE((SELECT jsonb_agg(CASE WHEN rt->>'used_at' IS NOT NULL THEN rt || jsonb_build_object('used_at', ((rt->>'used_at')::timestamptz - interval '1 minute')::text) ELSE rt END) FROM jsonb_array_elements(s->'refresh_tokens') rt), '[]'::jsonb))) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = 'lead@example.com'`);
     assert.equal((await h.api.post("/api/mobile/auth/refresh", { refreshToken: t.refreshToken })).status, 401);
     assert.equal((await mget(r.body.accessToken, "/me")).status, 401, "replay revoked the whole sign-in");
     assert.ok(h.logged.some((l) => /mobile app sign-in was ended/.test(l)));
@@ -131,7 +132,7 @@ describe("tokens: renewal, logout, expiry", () => {
 
   it("an expired access token is refused, and the refresh token renews it", async () => {
     const t = await app("lead@example.com");
-    await pool.query("UPDATE auth_sessions SET access_expires_at = now() - interval '1 second'");
+    await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('access_expires_at', (now() - interval '1 second')::text)) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = 'lead@example.com'`);
     assert.equal((await mget(t.accessToken, "/me")).status, 401);
     const r = await h.api.post("/api/mobile/auth/refresh", { refreshToken: t.refreshToken });
     assert.equal((await mget(r.body.accessToken, "/me")).status, 200);

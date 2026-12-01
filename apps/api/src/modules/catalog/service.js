@@ -354,13 +354,19 @@ export function createCatalogService({ db, config }) {
     if (!type) throw logoInvalidError("Upload a PNG, JPEG or WebP image.");
     if (bytes.length > LOGO_MAX_BYTES) throw logoInvalidError("The logo can be at most 512 KB.");
     await withTransaction(db, async (client) => {
-      const { rows } = await client.query("SELECT id FROM schools WHERE id = $1 FOR UPDATE", [id]);
+      const { rows } = await client.query("SELECT id, slug, branch_slug FROM schools WHERE id = $1 FOR UPDATE", [id]);
       if (!rows[0]) throw notFoundError();
+      const { slug, branch_slug: branchSlug } = rows[0];
       await client.query(
         `INSERT INTO school_logos (school_id, content_type, data, updated_by, updated_at) VALUES ($1, $2, $3, $4, clock_timestamp())
          ON CONFLICT (school_id) DO UPDATE SET content_type = EXCLUDED.content_type, data = EXCLUDED.data,
                                                updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
         [id, type, bytes, actor.id],
+      );
+      await client.query(
+        `UPDATE school_details SET school_logo_data = $3, school_logo_type = $4, school_logo_updated_at = clock_timestamp(), updated_at = clock_timestamp()
+          WHERE school_key = $1 AND branch_key = $2`,
+        [slug, branchSlug ?? "main", bytes, type],
       );
       await recordAudit(client, actor, "school.logo_set", "school", id, { contentType: type, bytes: bytes.length });
     });
@@ -370,10 +376,18 @@ export function createCatalogService({ db, config }) {
   async function removeSchoolLogo(actor, id) {
     if (actor.role !== "admin") throw forbiddenError();
     await withTransaction(db, async (client) => {
-      const { rows } = await client.query("SELECT id FROM schools WHERE id = $1 FOR UPDATE", [id]);
+      const { rows } = await client.query("SELECT id, slug, branch_slug FROM schools WHERE id = $1 FOR UPDATE", [id]);
       if (!rows[0]) throw notFoundError();
+      const { slug, branch_slug: branchSlug } = rows[0];
       const { rowCount } = await client.query("DELETE FROM school_logos WHERE school_id = $1", [id]);
-      if (rowCount) await recordAudit(client, actor, "school.logo_remove", "school", id, {});
+      if (rowCount) {
+        await client.query(
+          `UPDATE school_details SET school_logo_data = NULL, school_logo_type = NULL, school_logo_updated_at = NULL, updated_at = clock_timestamp()
+            WHERE school_key = $1 AND branch_key = $2`,
+          [slug, branchSlug ?? "main"],
+        );
+        await recordAudit(client, actor, "school.logo_remove", "school", id, {});
+      }
     });
     return getSchool(id);
   }
@@ -388,7 +402,7 @@ export function createCatalogService({ db, config }) {
   async function schoolLogo(slug, branchSlug) {
     if (!SLUG.test(slug ?? "") || !SLUG.test(branchSlug ?? "")) return null;
     const { rows } = await db.query(
-      "SELECT l.content_type, l.data FROM school_logos l JOIN schools s ON s.id = l.school_id WHERE s.slug = $1 AND s.branch_slug = $2",
+      "SELECT school_logo_data AS data, school_logo_type AS content_type FROM school_details WHERE school_key = $1 AND branch_key = $2 AND school_logo_data IS NOT NULL LIMIT 1",
       [slug, branchSlug],
     );
     return rows[0] ? { contentType: rows[0].content_type, data: rows[0].data } : null;
