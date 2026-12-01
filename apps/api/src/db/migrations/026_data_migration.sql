@@ -27,46 +27,6 @@
 -- After this migration the application code is switched to read/write the five-table schema
 -- only. Legacy tables are left in place as read-only backups until DROP TABLE is approved.
 
-BEGIN;
-
--- ============================================================
--- schema_migrations
--- ============================================================
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version     text        PRIMARY KEY,
-    applied_at  timestamptz NOT NULL DEFAULT now(),
-    description text
-);
-
-INSERT INTO schema_migrations (version, description) VALUES
-  ('001', 'email_otp'),
-  ('002', 'parent_registrations'),
-  ('003', 'auth_sessions'),
-  ('004', 'onboarding_forms'),
-  ('005', 'password_credentials'),
-  ('006', 'password_reset_purpose'),
-  ('007', 'staff_auth'),
-  ('008', 'schools_trips_links'),
-  ('009', 'audit_log'),
-  ('010', 'registration_trip_link'),
-  ('011', 'trip_enrolments'),
-  ('012', 'staff_password'),
-  ('013', 'school_branch'),
-  ('014', 'public_trip_pages'),
-  ('015', 'declaration_signature_school_logo'),
-  ('016', 'pdf_storage'),
-  ('017', 'access_refresh_tokens'),
-  ('018', 'trip_live_location'),
-  ('019', 'registration_variant_columns'),
-  ('020', 'itinerary_assignments_portal_binding'),
-  ('021', 'drop_staff_trip_assignments'),
-  ('022', 'trip_documents'),
-  ('023', 'five_table_schema'),
-  ('024', 'sales_assigned'),
-  ('025', 'staff_login_otp'),
-  ('026', 'data_migration')
-ON CONFLICT (version) DO NOTHING;
-
 -- ============================================================
 -- login_details — parent accounts
 -- ============================================================
@@ -513,5 +473,3 @@ LEFT JOIN declaration_texts dt ON dt.version = f.declaration_version
 WHERE f.enrolment_id IS NULL
 ON CONFLICT (login_id) WHERE school_key IS NULL
 DO NOTHING;
-
-COMMIT;
