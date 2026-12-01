@@ -20,8 +20,6 @@
 --
 -- Idempotent: safe to rerun. Sentinel INSERT uses ON CONFLICT DO NOTHING.
 
-BEGIN;
-
 -- Step 1: extend the role constraint to include 'system'.
 ALTER TABLE login_details DROP CONSTRAINT login_details_role_chk;
 ALTER TABLE login_details
@@ -64,9 +62,3 @@ INSERT INTO login_details (
     '{"ip":{}}'::jsonb
 ) ON CONFLICT (email_normalized) DO NOTHING;
 
--- Step 5: record this migration.
-INSERT INTO schema_migrations (version, description)
-VALUES ('027', 'sentinel_rate_limit')
-ON CONFLICT (version) DO NOTHING;
-
-COMMIT;

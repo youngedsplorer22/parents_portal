@@ -13,8 +13,6 @@
 --   staff_users, email_otps, email_verification_tokens, audit_log, school_details,
 --   login_details, onboarding_details. Those are in later migrations.
 
-BEGIN;
-
 -- 1. trip_live_locations (FK to trips, trip_enrolments, auth_sessions, staff_users)
 DROP TABLE IF EXISTS trip_live_locations;
 
@@ -36,8 +34,8 @@ DROP TABLE IF EXISTS trip_enrolments;
 -- 7. portal_deployments (FK to trips, staff_users)
 DROP TABLE IF EXISTS portal_deployments;
 
--- 8. trip_links (FK to trips, staff_users; trip_enrolments.trip_link_id already gone)
-DROP TABLE IF EXISTS trip_links;
+-- 8. trip_links (FK to trips, staff_users; also parent_registrations.trip_link_id — cascade drops that FK constraint)
+DROP TABLE IF EXISTS trip_links CASCADE;
 
 -- 9. trip_link_lookups (no FK to trips; pure rate-limit log)
 DROP TABLE IF EXISTS trip_link_lookups;
@@ -49,11 +47,6 @@ DROP TABLE IF EXISTS drive_folders;
 DROP TRIGGER IF EXISTS trips_stop_live_location ON trips;
 DROP FUNCTION IF EXISTS trip_live_location_stop_on_trip_end();
 
--- 12. trips (all dependents dropped above; unique constraint trips_id_trip_key on trip_enrolments gone)
-DROP TABLE IF EXISTS trips;
+-- 12. trips (most dependents dropped above; CASCADE drops remaining FK constraints from parent_registrations)
+DROP TABLE IF EXISTS trips CASCADE;
 
-INSERT INTO schema_migrations (version, description)
-VALUES ('032', 'drop_legacy_trip_tables')
-ON CONFLICT (version) DO NOTHING;
-
-COMMIT;
