@@ -554,6 +554,10 @@ export default function App({ join = null, enrolmentId = null, existingOnly = fa
   }, []);
 
   const authenticated = useCallback((user) => {
+    if (user?.role === "sales") {
+      window.location.assign("/sales/dashboard");
+      return;
+    }
     setNotice("");
     setSession({ status: "authenticated", user });
   }, []);
