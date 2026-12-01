@@ -148,10 +148,10 @@ async function main() {
                 SET metadata = jsonb_set(
                   COALESCE(metadata, '{"migrations":[]}'::jsonb),
                   '{migrations}',
-                  COALESCE(metadata->'migrations', '[]'::jsonb) || $2::jsonb
+                  COALESCE(metadata->'migrations', '[]'::jsonb) || $1::jsonb
                 )
               WHERE email_normalized = '_migrations_@internal.invalid'`,
-            [file, JSON.stringify([{ name: file, checksum, applied_at: new Date().toISOString() }])],
+            [JSON.stringify([{ name: file, checksum, applied_at: new Date().toISOString() }])],
           );
         }
         await client.query("COMMIT");
