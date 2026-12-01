@@ -85,16 +85,39 @@ async function main() {
 
   try {
     await client.query("SELECT pg_advisory_lock($1)", [ADVISORY_LOCK_KEY]);
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        name       text        PRIMARY KEY,
-        checksum   text        NOT NULL,
-        applied_at timestamptz NOT NULL DEFAULT now()
-      )`);
 
-    const applied = new Map(
-      (await client.query("SELECT name, checksum FROM schema_migrations")).rows.map((r) => [r.name, r.checksum]),
-    );
+    // Migration history is stored in schema_migrations (pre-034) or in the
+    // _migrations_@internal.invalid system row in login_details (post-034).
+    // During the 034 run, the SQL drops schema_migrations, so the runner
+    // falls back to updating login_details after the migration completes.
+    const tableExists = async (name) =>
+      (await client.query("SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = $1) AS e", [name])).rows[0].e;
+
+    const ldExists = await tableExists("login_details");
+    const smExists = await tableExists("schema_migrations");
+
+    // Determine whether the _migrations_ system row exists (post-034 mode).
+    const migrationsRow = ldExists
+      ? (await client.query("SELECT metadata FROM login_details WHERE email_normalized = '_migrations_@internal.invalid'")).rows[0]
+      : null;
+    const newMode = migrationsRow?.metadata?.migrations != null;
+
+    let applied;
+    if (newMode) {
+      applied = new Map(migrationsRow.metadata.migrations.map((m) => [m.name, m.checksum]));
+    } else if (smExists) {
+      applied = new Map((await client.query("SELECT name, checksum FROM schema_migrations")).rows.map((r) => [r.name, r.checksum]));
+    } else {
+      // Fresh install: create schema_migrations for pre-034 tracking.
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          name       text        PRIMARY KEY,
+          checksum   text        NOT NULL,
+          applied_at timestamptz NOT NULL DEFAULT now()
+        )`);
+      applied = new Map();
+    }
+
     const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
 
     let ran = 0;
@@ -113,7 +136,24 @@ async function main() {
       try {
         await client.query("BEGIN");
         await client.query(sql);
-        await client.query("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)", [file, checksum]);
+        // After the migration SQL runs, schema_migrations may have been dropped (034+).
+        // Track in whichever mechanism still exists.
+        const smStillExists = await tableExists("schema_migrations");
+        if (smStillExists) {
+          await client.query("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)", [file, checksum]);
+        } else {
+          // Post-034: append this entry to the login_details metadata row.
+          await client.query(
+            `UPDATE login_details
+                SET metadata = jsonb_set(
+                  COALESCE(metadata, '{"migrations":[]}'::jsonb),
+                  '{migrations}',
+                  COALESCE(metadata->'migrations', '[]'::jsonb) || $2::jsonb
+                )
+              WHERE email_normalized = '_migrations_@internal.invalid'`,
+            [file, JSON.stringify([{ name: file, checksum, applied_at: new Date().toISOString() }])],
+          );
+        }
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK");
