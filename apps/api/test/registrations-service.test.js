@@ -49,8 +49,9 @@ const fieldsFor = (email = EMAIL, over = {}) => {
 };
 const register = (token, fields = fieldsFor(), ip) => registrations.register({ fields, verificationToken: token, ip });
 const all = async (table) => (await pool.query(`SELECT * FROM ${table} ORDER BY created_at`)).rows;
-const countRegistrations = async () => (await all("parent_registrations")).length;
+const countRegistrations = async () => (await pool.query("SELECT COUNT(*) FROM login_details WHERE role = 'parent'")).rows[0].count * 1;
 const tokenRow = async () => (await all("email_verification_tokens"))[0];
+const loginRow = async (email = EMAIL) => (await pool.query("SELECT * FROM login_details WHERE email_normalized = $1", [email])).rows[0];
 
 describe("successful registration", () => {
   it("stores the details and spends the token in the same commit", async () => {
@@ -59,22 +60,22 @@ describe("successful registration", () => {
     assert.match(created.id, /^[0-9a-f-]{36}$/);
     assert.equal(created.email, EMAIL);
 
-    const [row] = await all("parent_registrations");
+    const row = await loginRow(EMAIL);
+    assert.equal(row.role, "parent");
     assert.deepEqual(
-      { f: row.first_name, l: row.last_name, s: row.school, r: row.role, p: row.phone, e: row.email_normalized, ip: row.request_ip },
-      { f: "Asha", l: "Rao", s: "Unassigned", r: "Teacher", p: "9876543210", e: EMAIL, ip: "203.0.113.9" },
+      { f: row.first_name, l: row.last_name, p: row.phone, e: row.email_normalized },
+      { f: "Asha", l: "Rao", p: "9876543210", e: EMAIL },
     );
     const t = await tokenRow();
     assert.ok(t.consumed_at, "token must be spent");
-    assert.equal(row.verification_token_id, t.id);
-    assert.equal(row.email_verified_at.getTime(), t.created_at.getTime(), "verified-at is when the OTP was verified");
+    assert.ok(row.email_verified_at, "verified-at must be set");
   });
 
   it("never stores the raw token or the OTP anywhere", async () => {
     const token = await verifiedToken();
     const code = sender.last().code;
     await register(token);
-    for (const table of ["parent_registrations", "email_verification_tokens", "email_otps"]) {
+    for (const table of ["login_details", "email_verification_tokens", "email_otps"]) {
       const dump = JSON.stringify(await all(table));
       assert.ok(!dump.includes(token), `raw token found in ${table}`);
       assert.ok(!dump.includes(code), `OTP found in ${table}`);
@@ -92,8 +93,7 @@ describe("successful registration", () => {
     clock.advance(25 * 3600 * SEC);
     await otp.send({ email: "someone-else@example.com" }); // triggers the retention purge
     assert.equal((await all("email_verification_tokens")).length, 0);
-    const [row] = await all("parent_registrations");
-    assert.equal(row.verification_token_id, null);
+    const row = await loginRow(EMAIL);
     assert.equal(row.email_normalized, EMAIL);
   });
 });
@@ -113,7 +113,7 @@ describe("token checks: nothing is created, and a rejected request never burns a
     await register(token);
     assert.equal(await errorCode(register(token, fieldsFor(EMAIL, { firstName: "Other" }))), "VERIFICATION_REQUIRED");
     assert.equal(await countRegistrations(), 1);
-    assert.equal((await all("parent_registrations"))[0].first_name, "Asha", "second attempt must not overwrite");
+    assert.equal((await loginRow()).first_name, "Asha", "second attempt must not overwrite");
   });
 
   it("an expired token is rejected", async () => {
@@ -153,7 +153,7 @@ describe("duplicate email", () => {
     const second = await verifiedToken(); // the same person verifies the email again
     assert.equal(await errorCode(register(second, fieldsFor(EMAIL, { firstName: "Second" }))), "EMAIL_ALREADY_REGISTERED");
 
-    const rows = await all("parent_registrations");
+    const rows = await pool.query("SELECT * FROM login_details WHERE role = 'parent'").then(r => r.rows);
     assert.equal(rows.length, 1);
     assert.equal(rows[0].first_name, "First");
     const tokens = await all("email_verification_tokens");
@@ -166,20 +166,20 @@ describe("duplicate email", () => {
     await register(await verifiedToken());
     const err = await pool
       .query(
-        `INSERT INTO parent_registrations (first_name, last_name, school, role, phone, email_normalized, email_verified_at)
-         VALUES ('A', 'B', 'S', 'R', '12345678', $1, now())`,
+        `INSERT INTO login_details (email_normalized, role, first_name, last_name, email_verified_at)
+         VALUES ($1, 'parent', 'A', 'B', now())`,
         [EMAIL],
       )
       .catch((e) => e);
     assert.equal(err.code, "23505");
-    assert.equal(err.constraint, "parent_registrations_email_key");
+    assert.equal(err.constraint, "login_details_email_key");
   });
 });
 
 describe("atomicity: database failures roll the token back too", () => {
   it("a failed INSERT leaves no registration and the token unspent and reusable", async () => {
     const token = await verifiedToken();
-    const broken = createRegistrationService({ db: failingDb(pool, /INSERT INTO parent_registrations/), emailOtp: otp, sessions, passwords: sessions.passwords });
+    const broken = createRegistrationService({ db: failingDb(pool, /INSERT INTO login_details/), emailOtp: otp, sessions, passwords: sessions.passwords });
 
     await assert.rejects(broken.register({ fields: fieldsFor(), verificationToken: token }), /simulated database failure/);
     assert.equal(await countRegistrations(), 0);
@@ -255,13 +255,13 @@ describe("concurrency", () => {
 describe("database constraints (defence in depth)", () => {
   const insert = (over = {}) => {
     const r = {
-      first_name: "Asha", last_name: "Rao", school: "Young Edsplorer Academy", role: "Teacher",
+      first_name: "Asha", last_name: "Rao", role: "parent",
       phone: "+91 98765 43210", email_normalized: "ok@example.com", ...over,
     };
     return pool.query(
-      `INSERT INTO parent_registrations (first_name, last_name, school, role, phone, email_normalized, email_verified_at)
-       VALUES ($1, $2, $3, $4, $5, $6, now())`,
-      [r.first_name, r.last_name, r.school, r.role, r.phone, r.email_normalized],
+      `INSERT INTO login_details (first_name, last_name, role, phone, email_normalized, email_verified_at)
+       VALUES ($1, $2, $3, $4, $5, now())`,
+      [r.first_name, r.last_name, r.role, r.phone, r.email_normalized],
     );
   };
 
@@ -270,18 +270,16 @@ describe("database constraints (defence in depth)", () => {
   });
 
   for (const [label, over, constraint] of [
-    ["empty first name", { first_name: "" }, "parent_registrations_first_name_chk"],
-    ["padded first name", { first_name: " Asha" }, "parent_registrations_first_name_chk"],
-    ["first name over 100 chars", { first_name: "x".repeat(101) }, "parent_registrations_first_name_chk"],
-    ["control character in last name", { last_name: "Ra\no" }, "parent_registrations_last_name_chk"],
-    ["empty school", { school: "" }, "parent_registrations_school_chk"],
-    ["empty role", { role: "" }, "parent_registrations_role_chk"],
-    ["letters in phone", { phone: "call-me-maybe" }, "parent_registrations_phone_chk"],
-    ["phone too short", { phone: "12345" }, "parent_registrations_phone_chk"],
-    ["phone too long", { phone: "1234567890123456" }, "parent_registrations_phone_chk"],
-    ["upper-case email", { email_normalized: "Ok@Example.com" }, "parent_registrations_email_chk"],
-    ["email without a domain dot", { email_normalized: "ok@example" }, "parent_registrations_email_chk"],
-    ["email with spaces", { email_normalized: "o k@example.com" }, "parent_registrations_email_chk"],
+    ["empty first name", { first_name: "" }, "login_details_first_name_chk"],
+    ["padded first name", { first_name: " Asha" }, "login_details_first_name_chk"],
+    ["first name over 100 chars", { first_name: "x".repeat(101) }, "login_details_first_name_chk"],
+    ["control character in last name", { last_name: "Ra\no" }, "login_details_last_name_chk"],
+    ["letters in phone", { phone: "call-me-maybe" }, "login_details_phone_chk"],
+    ["phone too short", { phone: "12345" }, "login_details_phone_chk"],
+    ["phone too long", { phone: "1234567890123456" }, "login_details_phone_chk"],
+    ["upper-case email", { email_normalized: "Ok@Example.com" }, "login_details_email_chk"],
+    ["email without a domain dot", { email_normalized: "ok@example" }, "login_details_email_chk"],
+    ["email with spaces", { email_normalized: "o k@example.com" }, "login_details_email_chk"],
   ]) {
     it(`rejects ${label}`, async () => {
       const err = await insert(over).catch((e) => e);

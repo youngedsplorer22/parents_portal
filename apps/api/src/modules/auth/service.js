@@ -41,7 +41,7 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
       `SELECT ld.id, ld.email_normalized AS email, ld.first_name, ld.last_name,
               COALESCE(
                 (SELECT od.participant_role FROM onboarding_details od WHERE od.login_id = ld.id ORDER BY od.registered_at DESC NULLS LAST LIMIT 1),
-                (SELECT CASE pr.role WHEN 'Teacher' THEN 'teacher' WHEN 'Team Leader' THEN 'team_leader' ELSE 'student' END FROM parent_registrations pr WHERE pr.id = ld.id LIMIT 1),
+                ld.participant_role,
                 'student'
               ) AS role
          FROM login_details ld
@@ -84,7 +84,7 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
         `SELECT ld.id, ld.first_name, ld.last_name,
                 COALESCE(
                   (SELECT od.participant_role FROM onboarding_details od WHERE od.login_id = ld.id ORDER BY od.registered_at DESC NULLS LAST LIMIT 1),
-                  (SELECT CASE pr.role WHEN 'Teacher' THEN 'teacher' WHEN 'Team Leader' THEN 'team_leader' ELSE 'student' END FROM parent_registrations pr WHERE pr.id = ld.id LIMIT 1),
+                  ld.participant_role,
                   'student'
                 ) AS role
            FROM login_details ld
@@ -109,7 +109,7 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
         `SELECT ld.id, ld.first_name, ld.last_name, ld.password_hash,
                 COALESCE(
                   (SELECT od.participant_role FROM onboarding_details od WHERE od.login_id = ld.id ORDER BY od.registered_at DESC NULLS LAST LIMIT 1),
-                  (SELECT CASE pr.role WHEN 'Teacher' THEN 'teacher' WHEN 'Team Leader' THEN 'team_leader' ELSE 'student' END FROM parent_registrations pr WHERE pr.id = ld.id LIMIT 1),
+                  ld.participant_role,
                   'student'
                 ) AS role
            FROM login_details ld

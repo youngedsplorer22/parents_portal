@@ -31,7 +31,7 @@ const TRIP_DEPENDENCIES = `
   (SELECT count(*)::int FROM trip_links l WHERE l.trip_id = t.id) AS links,
   (SELECT count(*)::int FROM trip_itinerary_items i WHERE i.trip_id = t.id) AS itinerary_items,
   (SELECT count(*)::int FROM portal_deployments d WHERE d.trip_id = t.id) AS bound,
-  (SELECT count(*)::int FROM audit_log a WHERE a.entity_type = 'trip' AND a.entity_id = t.id::text) AS audit_entries`;
+  0 AS audit_entries`;
 
 /** Why a trip can't be removed (empty when it can). */
 export function tripBlockers(d) {
@@ -65,7 +65,7 @@ export async function reviewCatalog(db) {
     const { rows: schools } = await client.query(
       `SELECT s.id, s.name, s.branch, s.status, s.created_at, st.email_normalized AS created_by,
               (SELECT count(*)::int FROM school_logos l WHERE l.school_id = s.id) AS logo,
-              (SELECT count(*)::int FROM audit_log a WHERE a.entity_type = 'school' AND a.entity_id = s.id::text) AS audit_entries
+              0 AS audit_entries
          FROM schools s LEFT JOIN login_details st ON st.id = s.created_by
         ORDER BY s.created_at, s.id`,
     );

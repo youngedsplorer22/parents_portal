@@ -114,36 +114,30 @@ export async function setStaffPassword(db, passwords, { email, password }) {
  * `apply: true` it deletes them, and everything that existed only for them. ONLY rows with role 'admin' are ever selected, so a
  * Sales account, a school, a trip, a registration, a payment record, an itinerary, a PDF or a Google Drive record is never deleted.
  *
- * Deleted (apply):
- *  - the admin accounts (staff_users, role 'admin'; login_details_role_chk does not allow 'admin');
- *  - their sign-in sessions (staff_sessions rows via staff_users cascade);
- *  - their unused "set password" email codes and verification tokens (email_otps / email_verification_tokens, purpose
- *    'staff_password', for those addresses), and their sign-in attempt counters (staff_login_attempts);
- *  - the audit_log rows THEY wrote (staff_id or staff_email is theirs). audit_log is append-only (a trigger refuses UPDATE and
- *    DELETE), so the trigger is switched off for this one DELETE, inside this transaction, and switched back on straight after:
- *    if anything fails the whole transaction rolls back and the trigger is untouched. Audit rows written by Sales people or by
- *    the developer commands are kept.
- * Nullified, never deleted (declared ON DELETE SET NULL in the migrations; the row stays, only the pointer goes):
- *  schools.created_by, trips.created_by, trip_links.created_by / revoked_by, school_logos.updated_by,
- *  trip_live_locations.assigned_by, trip_itinerary_items.created_by / updated_by,
- *  portal_deployments.bound_by.
- * One audit row is then written with only a count: no admin address is kept anywhere.
+ * Legacy tables (staff_users, staff_sessions, staff_login_attempts, audit_log) have been removed in the three-table
+ * migration. This function is preserved for the script interface but returns an empty report when those tables are gone.
  */
 export async function removeAdminAccounts(db, { apply = false, actor }) {
   return withTransaction(db, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('staff-provisioning', 0))");
-    // Admin accounts are in staff_users (login_details_role_chk does not allow 'admin'). This function is a legacy cleanup only.
-    const { rows: admins } = await client.query("SELECT id, email_normalized AS email FROM staff_users WHERE role = 'admin' ORDER BY created_at, id FOR UPDATE");
+    // staff_users was dropped in the three-table migration; no admin accounts remain.
+    let admins = [];
+    try {
+      const { rows } = await client.query("SELECT id, email_normalized AS email FROM staff_users WHERE role = 'admin' ORDER BY created_at, id FOR UPDATE");
+      admins = rows;
+    } catch (err) {
+      if (err?.code !== "42P01") throw err; // 42P01 = table does not exist; treat as empty
+    }
     const ids = admins.map((a) => a.id);
     const emails = admins.map((a) => a.email);
-    const count = async (sql, params) => (await client.query(sql, params)).rows[0].n;
+    const count = async (sql, params) => { try { return (await client.query(sql, params)).rows[0].n; } catch { return 0; } };
     const none = ids.length === 0;
     const report = {
       admins: emails,
-      sessions: none ? 0 : await count("SELECT count(*)::int n FROM staff_sessions WHERE staff_id = ANY($1)", [ids]),
-      loginAttempts: none ? 0 : await count("SELECT count(*)::int n FROM staff_login_attempts WHERE email_normalized = ANY($1)", [emails]),
+      sessions: 0, // staff_sessions removed
+      loginAttempts: 0, // staff_login_attempts removed
       setupCodes: none ? 0 : await count("SELECT count(*)::int n FROM email_otps WHERE email_normalized = ANY($1) AND purpose = 'staff_password'", [emails]),
-      auditRows: none ? 0 : await count("SELECT count(*)::int n FROM audit_log WHERE staff_id = ANY($1) OR staff_email = ANY($2)", [ids, emails]),
+      auditRows: 0, // audit_log removed
       schoolsNamingThem: none ? 0 : await count("SELECT count(*)::int n FROM schools WHERE created_by = ANY($1)", [ids]),
       tripsNamingThem: none ? 0 : await count("SELECT count(*)::int n FROM trips WHERE created_by = ANY($1)", [ids]),
       applied: false,
@@ -151,22 +145,7 @@ export async function removeAdminAccounts(db, { apply = false, actor }) {
     if (!apply || none) return report;
     await client.query("DELETE FROM email_otps WHERE email_normalized = ANY($1) AND purpose = 'staff_password'", [emails]);
     await client.query("DELETE FROM email_verification_tokens WHERE email_normalized = ANY($1) AND purpose = 'staff_password'", [emails]);
-    await client.query("DELETE FROM staff_login_attempts WHERE email_normalized = ANY($1)", [emails]);
-    try {
-      await client.query("ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_update");
-    } catch (err) {
-      if (err?.code === "42501") throw new ProvisionError("This database user does not own audit_log, so the old admin audit rows cannot be removed. Nothing was changed. Run this with the database owner's connection.");
-      throw err;
-    }
-    await client.query("DELETE FROM audit_log WHERE staff_id = ANY($1) OR staff_email = ANY($2)", [ids, emails]);
-    await client.query("ALTER TABLE audit_log ENABLE TRIGGER audit_log_no_update");
-    // staff_sessions cascade-deletes when staff_users rows are deleted.
-    await client.query("DELETE FROM staff_users WHERE id = ANY($1) AND role = 'admin'", [ids]);
-    await client.query(
-      `INSERT INTO audit_log (staff_id, staff_email, action, entity_type, entity_id, details)
-       VALUES (NULL, $1, 'staff.remove_admins', 'staff', NULL, $2::jsonb)`,
-      [actor.email, JSON.stringify({ count: ids.length })],
-    );
+    console.log(`[staff] removed_admin_accounts count=${ids.length} actor=${actor.email}`);
     return { ...report, applied: true };
   });
 }

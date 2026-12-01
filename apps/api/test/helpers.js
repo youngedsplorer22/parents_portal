@@ -17,7 +17,7 @@ export function createTestPool() {
 }
 
 export async function resetTables(pool) {
-  const truncate = "TRUNCATE audit_log, trip_link_lookups, trip_live_locations, trip_enrolments, trip_links, trips, schools, staff_login_attempts, staff_sessions, staff_users, onboarding_forms, auth_sessions, password_login_attempts, parent_registrations, email_otps, email_verification_tokens, drive_folders, registration_pdfs, school_details, onboarding_details, login_details CASCADE";
+  const truncate = "TRUNCATE trip_link_lookups, trip_live_locations, trip_enrolments, trip_links, trips, schools, onboarding_forms, email_otps, email_verification_tokens, drive_folders, registration_pdfs, school_details, onboarding_details, login_details CASCADE";
   const restoreSentinel = "INSERT INTO login_details (email_normalized, role, first_name, last_name, disabled_at, rate_limit_state) VALUES ('_ratelimit_@internal.invalid', 'system', 'Rate Limit', 'Sentinel', '-infinity'::timestamptz, '{\"ip\":{}}') ON CONFLICT (email_normalized) DO NOTHING";
   for (let attempt = 0; attempt < 5; attempt++) {
     try {

@@ -70,20 +70,9 @@ export function createRegistrationService({ db, emailOtp, sessions, passwords, c
           ...fields,
           passwordHash,
           verifiedAt: token.verifiedAt,
+          participantRole: roleKey(fields.role) ?? null,
         });
         const loginId = row.id;
-
-        // Compatibility writes: keep legacy tables in sync while dependent modules are still being migrated.
-        await repo.insertRegistration(client, {
-          id: loginId,
-          ...fields,
-          verifiedAt: token.verifiedAt,
-          tokenId: token.id,
-          ip: ip ?? null,
-          schoolName: trip?.schoolName,
-          tripId: trip?.tripId,
-        });
-        await repo.insertPasswordCredential(client, loginId, passwordHash);
 
         if (trip) {
           await insertEnrolment(client, { registrationId: loginId, tripId: trip.tripId });

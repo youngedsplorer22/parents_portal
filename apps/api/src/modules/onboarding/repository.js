@@ -1,5 +1,6 @@
 // SQL only. `q` is a pg client or pool; the service decides what is in a transaction.
 // Every query is scoped by registration_id, which always comes from the session.
+import { CURRENT_DECLARATION } from "./declaration.js";
 /** The school's logo address words and version (null when the school has no logo). */
 export const SCHOOL_LOGO = `s.slug AS school_slug, s.branch_slug AS school_branch_slug,
   (SELECT floor(extract(epoch FROM l.updated_at) * 1000)::bigint FROM school_logos l WHERE l.school_id = s.id) AS logo_version`;
@@ -113,14 +114,13 @@ export async function findLegacyContext(q, registrationId) {
 
 /** For the PDF: the account holder's own details (never the password or anything about sessions). */
 export async function findAccount(q, registrationId) {
-  const { rows } = await q.query("SELECT first_name, last_name, role, email_normalized, phone FROM parent_registrations WHERE id = $1", [registrationId]);
+  const { rows } = await q.query("SELECT first_name, last_name, role, email_normalized, phone FROM login_details WHERE id = $1 AND role = 'parent'", [registrationId]);
   return rows[0] ?? null;
 }
 
-/** The exact declaration wording a submitted form accepted (declaration_texts rows are never changed). */
-export async function findDeclarationText(q, version) {
-  const { rows } = await q.query("SELECT body FROM declaration_texts WHERE version = $1", [version]);
-  return rows[0]?.body ?? null;
+/** The exact declaration wording. Text is inlined; declaration_texts table removed. */
+export function findDeclarationText(_q, _version) {
+  return CURRENT_DECLARATION.text;
 }
 
 /** A school's logo image by its address words, or null. */

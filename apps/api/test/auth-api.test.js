@@ -47,7 +47,6 @@ describe("registration starts a session", () => {
     assert.match(refreshRows[0].token_hash, /^[0-9a-f]{64}$/);
     const everything = JSON.stringify([
       (await pool.query("SELECT sessions FROM login_details WHERE email_normalized = $1", [EMAIL])).rows,
-      (await pool.query("SELECT * FROM parent_registrations WHERE email_normalized = $1", [EMAIL])).rows,
     ]);
     for (const c of [cookie, refreshCookie]) assert.ok(!everything.includes(c.split("=")[1]));
   });
