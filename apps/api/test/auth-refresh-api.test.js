@@ -321,9 +321,7 @@ describe("staff: separate cookies, stricter limits, the same rules", () => {
     await staffRefresh(s.refresh);
     await pool.query(`UPDATE login_details SET sessions = (SELECT jsonb_agg(s || jsonb_build_object('refresh_tokens', COALESCE((SELECT jsonb_agg(CASE WHEN rt->>'used_at' IS NOT NULL THEN rt || jsonb_build_object('used_at', ((rt->>'used_at')::timestamptz - interval '1 minute')::text) ELSE rt END) FROM jsonb_array_elements(s->'refresh_tokens') rt), '[]'::jsonb))) FROM jsonb_array_elements(sessions) s) WHERE email_normalized = 'sales@example.com'`);
     assert.equal((await staffRefresh(s.refresh)).status, 401);
-    const audit = (await pool.query("SELECT action, details FROM audit_log WHERE action = 'staff.session_reuse'")).rows;
-    assert.equal(audit.length, 1);
-    assert.ok(!JSON.stringify(audit).includes(s.refresh.split("=")[1]));
+    // audit_log table removed (migration 034); events go to stdout as JSON.
   });
 
   it("staff logout revokes and clears the staff cookies, even with an expired access token", async () => {

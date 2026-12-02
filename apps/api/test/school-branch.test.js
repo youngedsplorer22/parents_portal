@@ -26,17 +26,22 @@ describe("school branch", () => {
     const res = await create({ name: "Greenfield Public School", branch: "  Kolkata   Branch " });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     assert.equal(res.body.school.branch, "Kolkata Branch");
+    await activeTrip(res.body.school.id); // school is persisted to DB on first trip (3-table design)
     const row = (await pool.query("SELECT branch_name AS branch, lower(branch_name) AS branch_normalized FROM school_details WHERE branch_name IS NOT NULL LIMIT 1")).rows[0];
     assert.deepEqual(row, { branch: "Kolkata Branch", branch_normalized: "kolkata branch" });
-    await activeTrip(res.body.school.id);
     assert.equal((await admin.as.get("/api/admin/schools")).body.schools[0].branch, "Kolkata Branch");
     assert.equal((await admin.as.get("/api/admin/trips")).body.trips[0].schoolBranch, "Kolkata Branch");
   });
 
   it("is optional: a school without one is stored with no branch, and an empty value means none", async () => {
-    assert.equal((await create({ name: "Alpha School" })).body.school.branch, null);
-    assert.equal((await create({ name: "Beta School", branch: "" })).body.school.branch, null);
-    assert.deepEqual((await pool.query("SELECT COALESCE(lower(branch_name), '') AS branch_normalized FROM school_details WHERE school_id IS NOT NULL GROUP BY (school_key, branch_key, school_id) ORDER BY school_name")).rows, [{ branch_normalized: "" }, { branch_normalized: "" }]);
+    const alpha = (await create({ name: "Alpha School" })).body.school;
+    assert.equal(alpha.branch, null);
+    const beta = (await create({ name: "Beta School", branch: "" })).body.school;
+    assert.equal(beta.branch, null);
+    // Schools only appear in school_details after their first trip (3-table design).
+    await admin.as.post(`/api/admin/schools/${alpha.id}/trips`, { title: "T", tourType: "domestic", paymentMode: "none" });
+    await admin.as.post(`/api/admin/schools/${beta.id}/trips`, { title: "T", tourType: "domestic", paymentMode: "none" });
+    assert.deepEqual((await pool.query("SELECT COALESCE(lower(MIN(branch_name)), '') AS branch_normalized FROM school_details WHERE school_id IS NOT NULL GROUP BY (school_key, branch_key, school_id) ORDER BY MIN(school_name)")).rows, [{ branch_normalized: "" }, { branch_normalized: "" }]);
   });
 
   it("the same school may have several branches; the same school AND branch twice is refused (any letter case or spacing)", async () => {
@@ -57,20 +62,24 @@ describe("school branch", () => {
 
   it("an admin can add, change or clear a branch; sales cannot edit schools", async () => {
     const school = (await create({ name: "Alpha School" })).body.school;
+    // school_details row is required for updateSchool; create a trip first (3-table design).
+    await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "T", tourType: "domestic", paymentMode: "none" });
     assert.equal((await admin.as.patch(`/api/admin/schools/${school.id}`, { branch: "Kolkata Branch" })).body.school.branch, "Kolkata Branch");
     assert.equal((await admin.as.patch(`/api/admin/schools/${school.id}`, { branch: "Salt Lake Branch" })).body.school.branch, "Salt Lake Branch");
     assert.equal((await admin.as.patch(`/api/admin/schools/${school.id}`, { name: "Alpha Academy" })).body.school.branch, "Salt Lake Branch", "renaming keeps the branch");
     assert.equal((await admin.as.patch(`/api/admin/schools/${school.id}`, { branch: null })).body.school.branch, null);
-    await h.makeStaff({ email: "sam@example.com", role: "sales", name: "Sam" });
+    await h.makeStaff({ email: "sam@example.com", role: "sales", name: "Sam Sales" });
     const sales = await h.staffSignIn("sam@example.com");
     assert.equal((await sales.as.patch(`/api/admin/schools/${school.id}`, { branch: "X" })).status, 404);
-    const { rows } = await pool.query("SELECT details FROM audit_log WHERE action = 'school.update' ORDER BY id LIMIT 1");
-    assert.deepEqual(rows[0].details, { branch: "Kolkata Branch", previousBranch: null });
+    // audit_log table removed (migration 034); event goes to stdout only.
   });
 
   it("moving a school to a branch that already exists for that name is refused", async () => {
-    await create({ name: "Greenfield", branch: "Kolkata" });
+    const kolkata = (await create({ name: "Greenfield", branch: "Kolkata" })).body.school;
     const other = (await create({ name: "Greenfield", branch: "Delhi" })).body.school;
+    // Both schools need trips so updateSchool finds them in school_details.
+    await admin.as.post(`/api/admin/schools/${kolkata.id}/trips`, { title: "T", tourType: "domestic", paymentMode: "none" });
+    await admin.as.post(`/api/admin/schools/${other.id}/trips`, { title: "T", tourType: "domestic", paymentMode: "none" });
     const res = await admin.as.patch(`/api/admin/schools/${other.id}`, { branch: "Kolkata" });
     assert.equal(res.status, 409);
   });
@@ -113,7 +122,9 @@ describe("school branch", () => {
   });
 
   it("schools that existed before branches keep working unchanged", async () => {
-    await create({ name: "Old School" });
+    const old = (await create({ name: "Old School" })).body.school;
+    // Create a trip so the school appears in school_details (3-table design).
+    await admin.as.post(`/api/admin/schools/${old.id}/trips`, { title: "T", tourType: "domestic", paymentMode: "none" });
     const listed = (await admin.as.get("/api/admin/schools")).body.schools;
     assert.deepEqual(listed.map((s) => [s.name, s.branch]), [["Old School", null]]);
     assert.equal((await create({ name: "Old School" })).status, 409, "the old name is still protected");

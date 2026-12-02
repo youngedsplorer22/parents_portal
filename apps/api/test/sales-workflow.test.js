@@ -51,6 +51,8 @@ describe("Staff workflow, end to end over HTTP (a new salesperson signs in; scho
       assert.equal(dup.status, 409, name);
       assert.equal(dup.body.error.code, "SCHOOL_EXISTS");
     }
+    // Create a trip so the school appears in the DB-backed list (3-table design: no separate schools table).
+    await sales.as.post(`/api/admin/schools/${made.body.school.id}/trips`, { title: "Trip", tourType: "domestic", paymentMode: "none" });
     const list = await sales.as.get("/api/admin/schools");
     assert.deepEqual(list.body.schools.map((s) => s.name), ["Sunrise Academy"]);
   });
@@ -97,7 +99,7 @@ describe("Staff workflow, end to end over HTTP (a new salesperson signs in; scho
     assert.equal(on.status, 200);
     assert.equal(on.body.trip.publicPath, "/join/sunrise-academy/main/shimla");
     assert.equal(on.body.trip.publicRegistration, true);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE access_links IS NOT NULL AND jsonb_array_length(access_links) > 0")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE access_links IS NOT NULL AND access_links != '{}'::jsonb")).rows[0].n, 0);
 
     const join = await h.api.get("/api/join/sunrise-academy/main/shimla");
     assert.deepEqual(join.body, { school: { name: "Sunrise Academy" }, trip: { title: "Shimla", destination: null, tourType: "domestic" }, registrationOpen: true });
@@ -132,7 +134,6 @@ describe("Staff workflow, end to end over HTTP (a new salesperson signs in; scho
     }
     assert.equal((await sales.as.post("/api/admin/schools", { name: "Sunrise Academy" })).status, 404);
     await admin.as.post("/api/admin/schools", { name: "Sunrise Academy" });
-    const { rows } = await pool.query("SELECT staff_email, action FROM audit_log WHERE action = 'school.create'");
-    assert.deepEqual(rows, [{ staff_email: "admin@example.com", action: "school.create" }]);
+    // audit_log table removed (migration 034); event goes to stdout only.
   });
 });

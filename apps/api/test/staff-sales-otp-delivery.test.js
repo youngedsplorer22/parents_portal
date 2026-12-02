@@ -22,7 +22,7 @@ beforeEach(async () => {
   await resetTables(pool);
   h = await startApp({ db: pool });
   for (const email of SALES) {
-    await pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ($1, $2, '', 'sales')", [email, email.split("@")[0]]);
+    await pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ($1, $2, 'Sales', 'sales')", [email, email.split("@")[0]]);
   }
 });
 afterEach(() => h.close());

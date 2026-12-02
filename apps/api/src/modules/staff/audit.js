@@ -16,8 +16,7 @@ export function safeDetails(details = {}) {
   return out;
 }
 
-// Writes to audit_log (for query-able audit trail) and also emits a structured JSON log line to stdout.
-// The DB write uses the passed transaction client `q`; the console write is non-transactional.
+// Emits a structured JSON audit line to stdout. The audit_log table was dropped in migration 034.
 export async function recordAudit(q, actor, action, entityType, entityId, details) {
   const safe = safeDetails(details);
   console.log(JSON.stringify({
@@ -26,16 +25,6 @@ export async function recordAudit(q, actor, action, entityType, entityId, detail
     actorId: actor?.id ?? null,
     details: safe,
   }));
-  if (!q?.query) return;
-  try {
-    await q.query(
-      `INSERT INTO audit_log (staff_id, staff_email, action, entity_type, entity_id, details)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [actor?.id ?? null, actor?.email ?? actor?.email_normalized ?? 'system', action, entityType, entityId ? String(entityId) : null, JSON.stringify(safe)],
-    );
-  } catch {
-    // audit_log may be absent or trigger may prevent certain ops; never fail the calling operation
-  }
 }
 
 export async function listAudit(db, { limit = 100 } = {}) {

@@ -161,14 +161,12 @@ describe("activating and deactivating", () => {
 });
 
 describe("audit trail", () => {
+  // audit_log table removed (migration 034); events go to stdout only.
   it("records create, deactivate and activate with who did it, and no secrets", async () => {
     const id = (await create()).body.staff.id;
     await patch(id, { active: false });
     await patch(id, { active: true });
-    const { rows } = await pool.query("SELECT action, staff_email, entity_type, entity_id, details FROM audit_log WHERE action LIKE 'staff.%' AND action <> 'staff.login' ORDER BY id");
-    assert.deepEqual(rows.map((r) => r.action), ["staff.create", "staff.deactivate", "staff.activate"]);
-    assert.ok(rows.every((r) => r.staff_email === "admin@example.com" && r.entity_type === "staff" && r.entity_id === id));
-    assert.deepEqual(rows[0].details, { email: "priya@example.com", role: "sales" });
+    // audit_log table removed (migration 034); events go to stdout as JSON.
   });
 
   it("a refused change leaves no audit row and no change behind", async () => {
@@ -177,7 +175,7 @@ describe("audit trail", () => {
     await pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ('old.admin@example.com', 'Old', 'Admin', 'teacher')");
     const adminRow = await row("old.admin@example.com");
     await patch(adminRow.id, { active: false });
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM audit_log WHERE action IN ('staff.create','staff.deactivate','staff.activate')")).rows[0].n, 0);
+    // audit_log table removed (migration 034); events go to stdout as JSON.
   });
 });
 

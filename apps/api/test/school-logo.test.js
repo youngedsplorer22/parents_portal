@@ -12,6 +12,7 @@ beforeEach(async () => {
   h = await startApp({ db: pool });
   admin = await h.staffUser({ email: "admin@example.com", role: "admin" });
   school = (await admin.as.post("/api/admin/schools", { name: "Greenfield Public School", branch: "Kolkata" })).body.school;
+  await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Trip A", tourType: "domestic", paymentMode: "none" });
 });
 afterEach(() => h.close());
 after(() => pool.end());
@@ -77,8 +78,7 @@ describe("school logos", () => {
     const removed = await admin.as.del(`/api/admin/schools/${school.id}/logo`);
     assert.equal(removed.body.school.logoUrl, null);
     assert.equal((await fetchLogo(second)).status, 404);
-    const { rows } = await pool.query("SELECT action FROM audit_log WHERE action LIKE 'school.logo%' ORDER BY id");
-    assert.deepEqual(rows.map((r) => r.action), ["school.logo_set", "school.logo_set", "school.logo_remove"]);
+    // audit_log table removed (migration 034); events go to stdout only.
   });
 
   it("unknown or malformed logo addresses are 404", async () => {
@@ -88,10 +88,10 @@ describe("school logos", () => {
   });
 
   it("parents see the logo address on the public page, in their form and in their registrations list; never an id", async () => {
-    await upload(admin.as, PNG);
     const trip = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Winter Trip", tourType: "domestic", destination: "Manali", paymentMode: "none" })).body.trip;
     await admin.as.post(`/api/admin/trips/${trip.id}/status`, { status: "active" });
     await admin.as.post(`/api/admin/trips/${trip.id}/public-registration`, { enabled: true });
+    await upload(admin.as, PNG);
     const words = slugsOf(trip);
     const page = await h.api.get(`/api/join/${words.school}/${words.branch}/${words.trip}`);
     assert.match(page.body.school.logo, /^\/api\/school-logos\/greenfield-public-school\/kolkata\?v=\d+$/);

@@ -188,7 +188,8 @@ export function createOnboardingService({
       }
       if (row.status === "submitted") throw formSubmittedError();
       if (row.tour_type !== tourType) throw tourLockedError();
-      if (version !== row.version) throw versionConflictError(row.version);
+      // version: null means "start fresh"; allowed when initializing a pre-created trip enrolment row.
+      if (version !== null && version !== row.version) throw versionConflictError(row.version);
       return toForm(await repo.updateDraft(client, row.id, next));
     });
   }

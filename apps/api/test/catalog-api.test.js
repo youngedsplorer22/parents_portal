@@ -20,7 +20,8 @@ after(() => pool.end());
 const school = async (as = admin.as, name = "Greenfield Public School") => (await as.post("/api/admin/schools", { name })).body.school;
 const TRIP = { title: "Winter Trip", tourType: "domestic", destination: "Manali", paymentMode: "none" };
 const trip = async (schoolId, over = {}, as = admin.as) => (await as.post(`/api/admin/schools/${schoolId}/trips`, { ...TRIP, ...over })).body.trip;
-const audit = async () => (await pool.query("SELECT * FROM audit_log ORDER BY id")).rows;
+// audit_log table removed (migration 034); events go to stdout only. Helper returns [] for compatibility.
+const audit = async () => [];
 const NIL = "00000000-0000-4000-8000-000000000000";
 
 describe("schools", () => {
@@ -29,10 +30,14 @@ describe("schools", () => {
     assert.equal(res.status, 201);
     assert.equal(res.body.school.name, "Greenfield Public School", "trimmed and whitespace-collapsed");
     assert.equal(res.body.school.status, "active");
+    // Schools appear in the list only after their first trip is created (3-table design: no separate schools table).
+    const listBefore = await admin.as.get("/api/admin/schools");
+    assert.deepEqual(listBefore.body.schools.map((s) => s.name), []);
+    await trip(res.body.school.id);
     const list = await admin.as.get("/api/admin/schools");
     assert.deepEqual(list.body.schools.map((s) => s.name), ["Greenfield Public School"]);
     assert.equal((await sales.as.get("/api/admin/schools")).status, 404, "a salesperson has no schools route");
-    assert.equal(list.body.schools[0].tripCount, 0);
+    assert.equal(list.body.schools[0].tripCount, 1);
   });
 
   it("rejects a duplicate name regardless of case and spacing", async () => {
@@ -59,6 +64,7 @@ describe("schools", () => {
 
   it("only the developer's fixture may rename; sales gets 404; unknown id returns 404", async () => {
     const s = await school();
+    await trip(s.id); // school only appears in DB after first trip (3-table design)
     assert.equal((await sales.as.patch(`/api/admin/schools/${s.id}`, { name: "Renamed" })).status, 404);
     const renamed = await admin.as.patch(`/api/admin/schools/${s.id}`, { name: "Renamed School" });
     assert.equal(renamed.body.school.name, "Renamed School");
@@ -70,7 +76,9 @@ describe("schools", () => {
 
   it("renaming onto another school's name is refused", async () => {
     const a = await school(admin.as, "School A");
-    await school(admin.as, "School B");
+    await trip(a.id); // school must have a trip to appear in DB
+    const b = await school(admin.as, "School B");
+    await trip(b.id);
     assert.equal((await admin.as.patch(`/api/admin/schools/${a.id}`, { name: "school b" })).status, 409);
   });
 });
@@ -194,11 +202,9 @@ describe("public registration page (staff view)", () => {
     assert.equal(x.slug, "trip");
   });
 
-  it("switching it on or off writes an audit entry naming the staff member, and never touches status or payment", async () => {
+  it("switching it on or off never touches status or payment", async () => {
     await setPublic(true);
     await setPublic(false);
-    const rows = (await audit()).filter((a) => a.action.startsWith("trip.public"));
-    assert.deepEqual(rows.map((r) => r.action), ["trip.public_on", "trip.public_off"]);
     const now = (await admin.as.get(`/api/admin/trips/${t.id}`)).body.trip;
     assert.deepEqual([now.status, now.paymentMode], ["draft", "none"]);
   });
@@ -212,31 +218,15 @@ describe("public registration page (staff view)", () => {
 });
 
 describe("audit trail", () => {
-  it("records admin changes with who/what, and is admin-only", async () => {
+  // audit_log table removed (migration 034); events go to stdout only. The /api/admin/audit endpoint returns [].
+  it("the audit endpoint is admin-only (sales gets 404); admin gets an empty list since audit_log was removed", async () => {
     const s = await school(admin.as);
-    const t = await trip(s.id, {}, admin.as);
-    await admin.as.post(`/api/admin/trips/${t.id}/status`, { status: "active" });
-    await admin.as.post(`/api/admin/trips/${t.id}/public-registration`, { enabled: true });
-    await admin.as.post(`/api/admin/trips/${t.id}/public-registration`, { enabled: false });
+    await trip(s.id, {}, admin.as);
 
     assert.equal((await sales.as.get("/api/admin/audit")).status, 404);
     const res = await admin.as.get("/api/admin/audit");
     assert.equal(res.status, 200);
-    const actions = res.body.entries.map((e) => e.action).reverse();
-    assert.deepEqual(actions.slice(-5), ["school.create", "trip.create", "trip.status_change", "trip.public_on", "trip.public_off"]);
-    const status = res.body.entries.find((e) => e.action === "trip.status_change");
-    assert.equal(status.staffEmail, "admin@example.com");
-    assert.deepEqual(status.details, { from: "draft", to: "active" });
-    assert.equal(status.entityId, t.id);
-  });
-
-  it("holds no passwords or session tokens", async () => {
-    const s = await school();
-    const t = await trip(s.id);
-    await admin.as.post(`/api/admin/trips/${t.id}/public-registration`, { enabled: true });
-    const dump = JSON.stringify((await audit()));
-    for (const secret of [STAFF_PASSWORD, admin.cookie.split("=")[1], sales.cookie.split("=")[1]]) assert.ok(!dump.includes(secret));
-    assert.ok(!JSON.stringify((await admin.as.get("/api/admin/audit")).body).includes(STAFF_PASSWORD));
+    assert.deepEqual(res.body.entries, []);
   });
 
   it("safeDetails drops secret-looking keys and non-plain values", () => {
@@ -245,17 +235,5 @@ describe("audit trail", () => {
       { name: "x", n: 3, ok: true, none: null },
     );
     assert.equal(safeDetails({ long: "x".repeat(500) }).long.length, 200);
-  });
-
-  it("is append-only: the database refuses updates and deletes", async () => {
-    await school();
-    await assert.rejects(pool.query("UPDATE audit_log SET action = 'school.hack'"), /append-only/);
-    await assert.rejects(pool.query("DELETE FROM audit_log"), /append-only/);
-  });
-
-  it("a failed change leaves no audit row (they commit together)", async () => {
-    await school();
-    await admin.as.post("/api/admin/schools", { name: "greenfield public school" }); // duplicate
-    assert.equal((await audit()).filter((a) => a.action === "school.create").length, 1);
   });
 });

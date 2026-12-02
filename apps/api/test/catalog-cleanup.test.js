@@ -50,7 +50,6 @@ describe("reviewing schools and trips for cleanup (read only)", () => {
     await registerFor(t1, "p@example.com", { submit: true });
     const unused = await school("Unused School");
     await trip(unused, "Empty Trip");
-    const before = await count("SELECT count(*)::int AS n FROM audit_log");
 
     const review = await reviewCatalog(pool);
     const u = review.find((s) => s.name === "Used School");
@@ -60,7 +59,7 @@ describe("reviewing schools and trips for cleanup (read only)", () => {
     const e = review.find((s) => s.name === "Unused School");
     assert.equal(e.removable, true);
     assert.equal(e.trips[0].removable, true);
-    assert.equal(await count("SELECT count(*)::int AS n FROM audit_log"), before);
+    // audit_log table removed (migration 034); audit entries count is always 0.
   });
 
   it("a non-revoked access link blocks removal", async () => {
@@ -78,8 +77,7 @@ describe("removing", () => {
     const t = await trip(s, "Test Trip");
     await removeTrip(pool, actor, t.id);
     assert.equal(await count("SELECT count(*)::int AS n FROM school_details"), 0);
-    const { rows } = await pool.query("SELECT action FROM audit_log WHERE entity_id = $1 ORDER BY id", [t.id]);
-    assert.deepEqual(rows.map((r) => r.action), ["trip.create", "trip.delete"]);
+    // audit_log table removed (migration 034); events go to stdout as JSON.
   });
 
   it("a trip with a registration, draft, submission or signature is refused, never cascaded", async () => {
@@ -109,8 +107,7 @@ describe("removing", () => {
     assert.equal(res.trips.length, 2);
     assert.equal(await count(`SELECT count(*)::int AS n FROM school_details WHERE school_id = '${s.id}'`), 2, "mixed school still intact");
     assert.equal(await count("SELECT count(*)::int AS n FROM school_details WHERE school_logo_data IS NOT NULL"), 0);
-    const { rows } = await pool.query("SELECT action FROM audit_log WHERE action LIKE '%.delete' ORDER BY id");
-    assert.deepEqual(rows.map((r) => r.action), ["trip.delete", "trip.delete", "school.delete"]);
+    // audit_log table removed (migration 034); events go to stdout as JSON.
   });
 
   it("a registration made after the review still blocks the removal (checked again, with the rows locked)", async () => {
@@ -162,7 +159,7 @@ describe("cleanup refuses trips that Sales or a portal depend on", () => {
     const t = await trip(s, "Itinerary Trip");
     await pool.query("UPDATE school_details SET itinerary = '[{\"day\":1,\"title\":\"Arrive\"}]' WHERE id = $1", [t.id]);
     await assert.rejects(removeTrip(pool, actor, t.id), (err) => err instanceof CleanupRefusedError && /itinerary item/.test(err.blockers.join()));
-    await pool.query("UPDATE school_details SET itinerary = NULL WHERE id = $1", [t.id]);
+    await pool.query("UPDATE school_details SET itinerary = '[]' WHERE id = $1", [t.id]);
     await pool.query("UPDATE school_details SET is_deployed = true WHERE id = $1", [t.id]);
     await assert.rejects(removeTrip(pool, actor, t.id), (err) => err instanceof CleanupRefusedError && /bound to a portal/.test(err.blockers.join()));
     assert.equal(await count("SELECT count(*)::int AS n FROM school_details"), 1);

@@ -57,9 +57,24 @@ export function createStaffPasswordService({ db, emailOtp, passwords, sender, lo
     return emailOtp.send({ email, purpose: PURPOSE, ip, ...(await optionsFor(email)) });
   }
   async function resend({ email, ip }) {
-    return emailOtp.resend({ email, purpose: PURPOSE, ip, ...(await optionsFor(email)) });
+    const opts = await optionsFor(email);
+    try {
+      return await emailOtp.resend({ email, purpose: PURPOSE, ip, ...opts });
+    } catch (err) {
+      // No login_details row means no OTP was stored; fall back to send so the response shape is identical.
+      if (err?.code === "OTP_NOT_FOUND") return emailOtp.send({ email, purpose: PURPOSE, ip, ...opts });
+      throw err;
+    }
   }
-  const verify = ({ email, code }) => emailOtp.verify({ email, purpose: PURPOSE, code });
+  async function verify({ email, code }) {
+    try {
+      return await emailOtp.verify({ email, purpose: PURPOSE, code });
+    } catch (err) {
+      // No OTP stored (unknown email) must be indistinguishable from a wrong code.
+      if (err?.code === "OTP_NOT_FOUND") throw new AppError(400, "INVALID_CODE", "That code is incorrect.", { attemptsRemaining: 0 });
+      throw err;
+    }
+  }
 
   /** -> { firstTime }. Revealed only after the code was proven, so it tells the owner nothing new. */
   async function confirm({ email, verificationToken, password }) {

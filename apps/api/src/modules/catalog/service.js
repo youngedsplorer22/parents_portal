@@ -31,13 +31,6 @@ const TRANSITIONS = {
   archived: {},
 };
 
-// Schools are now derived from school_details rows grouped by school_id.
-// No separate schools table exists. This in-memory map caches newly created
-// school descriptors until their first trip is inserted into school_details.
-// Single-process only; a restart before the first trip is lost (ops.js always
-// creates school + trip in the same command).
-const pendingSchools = new Map();
-
 const schoolRow = (r) => ({
   id: r.id,
   name: r.name,
@@ -87,6 +80,13 @@ function firstFree(base, taken) {
  * and their audit rows commit together.
  */
 export function createCatalogService({ db, config }) {
+  // Schools are derived from school_details rows grouped by school_id.
+  // No separate schools table exists. This in-memory map caches newly created
+  // school descriptors until their first trip is inserted into school_details.
+  // Single-process only; a restart before the first trip is lost (ops.js always
+  // creates school + trip in the same command).
+  const pendingSchools = new Map();
+
   // Never hand out links that would silently open the staff portal: a partial per-variant setup without a fallback is a
   // configuration error, found when the app is built (config.js refuses it at start for the same reason).
   const unlinked = missingLinkHosts(config);
@@ -121,7 +121,6 @@ export function createCatalogService({ db, config }) {
               MIN(branch_name) AS branch,
               MIN(school_key) AS slug,
               MIN(branch_key) AS branch_slug,
-              MIN(created_by) AS created_by,
               COUNT(*)::int AS trip_count,
               'active'::text AS status,
               NULL::timestamptz AS archived_at,
@@ -145,15 +144,23 @@ export function createCatalogService({ db, config }) {
     await withTransaction(db, async (client) => {
       // Serialise concurrent creates for the same base slug so races resolve to exactly one winner.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`school-create:${branchSlug}:${base}`]);
-      // Check DB for schools that already have trips with these slugs.
+      // Check DB by normalised display name, not by slug — two different names may produce the same slug.
+      const normalizedName = name.trim().toLowerCase().replace(/\s+/g, " ");
+      const normalizedBranch = branch ? branch.trim().toLowerCase().replace(/\s+/g, " ") : null;
       const { rows: existing } = await client.query(
-        "SELECT 1 FROM school_details WHERE school_key = $1 AND branch_key = $2 LIMIT 1",
-        [base, branchSlug],
+        `SELECT 1 FROM school_details
+         WHERE regexp_replace(lower(school_name), '\\s+', ' ', 'g') = $1
+           AND (($2::text IS NULL AND branch_name IS NULL)
+                OR regexp_replace(lower(branch_name), '\\s+', ' ', 'g') = $2)
+         LIMIT 1`,
+        [normalizedName, normalizedBranch],
       );
       if (existing.length > 0) throw schoolExistsError();
       // Check in-memory pending for schools created but not yet given a trip.
       for (const [, s] of pendingSchools) {
-        if (s.slug === base && s.branchSlug === branchSlug) throw schoolExistsError();
+        const pName = s.name.trim().toLowerCase().replace(/\s+/g, " ");
+        const pBranch = s.branch ? s.branch.trim().toLowerCase().replace(/\s+/g, " ") : null;
+        if (pName === normalizedName && pBranch === normalizedBranch) throw schoolExistsError();
       }
       // Check for similar slugs to pick a unique one.
       const { rows: taken } = await client.query(
@@ -189,6 +196,33 @@ export function createCatalogService({ db, config }) {
       );
       if (!rows[0]) throw notFoundError();
       const current = rows[0];
+      if (name !== undefined) {
+        const newSlug = slugify(name, "school");
+        const checkBranchKey = branch !== undefined ? (branch ? slugify(branch, "branch") : "main") : current.branch_key;
+        if (newSlug !== current.school_key) {
+          const { rows: nameConflict } = await client.query(
+            "SELECT 1 FROM school_details WHERE school_key = $1 AND branch_key = $2 AND school_id != $3 LIMIT 1",
+            [newSlug, checkBranchKey, id],
+          );
+          if (nameConflict.length > 0) throw schoolExistsError();
+          for (const [, s] of pendingSchools) {
+            if (s.slug === newSlug && s.branchSlug === checkBranchKey) throw schoolExistsError();
+          }
+        }
+      }
+      if (branch !== undefined) {
+        const newBranchKey = branch ? slugify(branch, "branch") : "main";
+        if (newBranchKey !== current.branch_key) {
+          const { rows: conflict } = await client.query(
+            "SELECT 1 FROM school_details WHERE school_key = $1 AND branch_key = $2 AND school_id != $3 LIMIT 1",
+            [current.school_key, newBranchKey, id],
+          );
+          if (conflict.length > 0) throw schoolExistsError();
+          for (const [, s] of pendingSchools) {
+            if (s.slug === current.school_key && s.branchSlug === newBranchKey) throw schoolExistsError();
+          }
+        }
+      }
       if (name !== undefined || branch !== undefined) {
         await client.query(
           `UPDATE school_details

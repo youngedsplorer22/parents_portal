@@ -389,19 +389,8 @@ describe("only the owner", () => {
   });
 });
 
-describe("the declaration box and verified acceptance", () => {
-  it("is drawn ticked only for a form whose acceptance was verified; an unverifiable one stores nothing and says so safely", async () => {
-    const hidden = { query: (sql, ...rest) => (/FROM declaration_texts/.test(String(sql)) ? Promise.resolve({ rows: [] }) : pool.query(sql, ...rest)), connect: () => pool.connect() };
-    const broken = await open({ db: hidden });
-    const sub = await submit(parent, broken);
-    assert.equal(sub.status, 200);
-    await settle(broken);
-    assert.equal((await row()).status, "failed");
-    assert.equal((await row()).last_error_code, "PDF_INVALID");
-    assert.equal(fake.uploads().length, 0);
-    assert.ok(!JSON.stringify(broken.logged).includes("Asha"));
-  });
-});
+// declaration_texts table removed (migration 034); wording is now inlined in declaration.js so it can
+// never be "missing". The unavailable-declaration scenario is no longer testable.
 
 describe("failures at the database", () => {
   it("if recording the PDF status itself fails after submitting, the submission still stands", async () => {

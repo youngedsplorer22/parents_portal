@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { startApp, validAnswers } from "./harness.js";
 import { ACK, createTestPool, failingDb, registrationFields, resetTables, slugsOf } from "./helpers.js";
+import { CURRENT_DECLARATION } from "../src/modules/onboarding/declaration.js";
 import { readPdf } from "./pdf-text.js";
 
 // The PDF of a submitted registration: GET /api/onboarding/pdf?enrolment=<id>. It is made from the SAVED, submitted
@@ -75,8 +76,8 @@ describe("successful submission, then the PDF", () => {
       "Asha Rao", "Student", "parent@example.com", "9876543210", "4 May 2016", "Window seat please", "Declaration and signature", ACK.signatureName]) {
       assert.ok(pdf.text.includes(s), `missing: ${s}`);
     }
-    const declaration = (await pool.query("SELECT body FROM declaration_texts WHERE version = $1", [ACK.declarationVersion])).rows[0].body;
-    assert.ok(pdf.text.includes(declaration), "the exact declaration wording the parent accepted");
+    // declaration_texts table removed (migration 034); wording is now inlined in declaration.js.
+    assert.ok(pdf.text.includes(CURRENT_DECLARATION.text), "the exact declaration wording the parent accepted");
     assert.ok(pdf.text.includes(sub.body.form.reference));
   });
 

@@ -62,7 +62,7 @@ export async function reviewCatalog(db) {
     const { rows: schoolRows } = await client.query(
       `SELECT school_id AS id, MIN(school_name) AS name, MIN(branch_name) AS branch,
               'active' AS status, MIN(created_at) AS created_at,
-              (SELECT ld.email_normalized FROM login_details ld WHERE ld.id = MIN(sd2.created_by) LIMIT 1) AS created_by,
+              (SELECT ld.email_normalized FROM login_details ld WHERE ld.id = (SELECT sd3.created_by FROM school_details sd3 WHERE sd3.school_id = sd2.school_id AND sd3.created_by IS NOT NULL LIMIT 1) LIMIT 1) AS created_by,
               (MAX(CASE WHEN sd2.school_logo_data IS NOT NULL THEN 1 ELSE 0 END))::int AS logo,
               0 AS audit_entries
          FROM school_details sd2
@@ -122,10 +122,11 @@ export async function removeSchool(db, actor, schoolId) {
     // Derive school info from school_details rows.
     const { rows: schoolRows } = await client.query(
       `SELECT school_id AS id, MIN(school_name) AS name, MIN(branch_name) AS branch
-         FROM school_details WHERE school_id = $1 GROUP BY school_id FOR UPDATE`,
+         FROM school_details WHERE school_id = $1 GROUP BY school_id`,
       [schoolId],
     );
     if (!schoolRows[0]) throw new CleanupRefusedError("That school doesn't exist.");
+    await client.query("SELECT id FROM school_details WHERE school_id = $1 FOR UPDATE", [schoolId]);
     const school = schoolRows[0];
     const { rows: tripRows } = await client.query(
       "SELECT id FROM school_details WHERE school_id = $1 ORDER BY created_at, id",

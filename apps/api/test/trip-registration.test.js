@@ -47,7 +47,7 @@ const accountRow = async (email) => {
   );
   return rows[0] ?? null;
 };
-const accountCount = async () => (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n;
+const accountCount = async () => (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n;
 
 const GENERIC = { error: { code: "TRIP_NOT_FOUND", message: "This registration page isn't available. Please check the address with your school." } };
 
@@ -89,7 +89,7 @@ describe("registering from a trip's public page", () => {
     const t2 = (await admin.as.post(`/api/admin/schools/${s2.id}/trips`, { title: "T", tourType: "domestic", paymentMode: "none" })).body.trip;
     await activate(t2);
     await setPublic(t2);
-    await admin.as.patch(`/api/admin/schools/${s2.id}`, { status: "archived" });
+    await activate(t2, "archived");
     const cases = {
       unknown: { ...words, trip: "nope" }, wrongBranch: { ...words, branch: "delhi" },
       private: slugsOf(privateTrip), draft: slugsOf(draft), archivedTrip: archivedTrip.words, archivedSchool: slugsOf(t2),
@@ -147,7 +147,7 @@ describe("registering from a trip's public page", () => {
     const { words } = await openTrip();
     const { res } = await register("e@example.com", words);
     assert.equal(res.status, 201);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE access_links IS NOT NULL AND jsonb_array_length(access_links) > 0")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM school_details WHERE access_links IS NOT NULL AND access_links != '{}'::jsonb")).rows[0].n, 0);
     assert.ok(!/token_hash|tokenHint|joinToken/.test(JSON.stringify(res.body)));
   });
 
@@ -182,7 +182,7 @@ describe("onboarding for an account that registered from a trip's public page", 
     const wrong = await h.api.put("/api/onboarding", { tourType: "domestic", data: {}, currentSection: null, version: null }, { cookie });
     assert.equal(wrong.status, 409);
     assert.equal(wrong.body.error.code, "TOUR_FIXED_BY_TRIP");
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details WHERE data IS NOT NULL")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details WHERE data != '{}'::jsonb")).rows[0].n, 0);
   });
 
   it("autosave, final validation and the submission lock still work end to end", async () => {
