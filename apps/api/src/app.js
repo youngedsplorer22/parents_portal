@@ -12,8 +12,6 @@ import { createCatalogModule } from "./modules/catalog/index.js";
 import { createEnrolmentsModule } from "./modules/enrolments/index.js";
 import { createItineraryModule } from "./modules/itinerary/index.js";
 import { createTripDocumentsModule } from "./modules/trip-documents/index.js";
-import { createLiveLocationModule } from "./modules/live-location/index.js";
-import { createMobileModule } from "./modules/mobile/index.js";
 import { createEmailOtpModule } from "./modules/email-otp/index.js";
 import { createOnboardingModule } from "./modules/onboarding/index.js";
 import { createRegistrationsModule } from "./modules/registrations/index.js";
@@ -33,8 +31,7 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
     if (!isIP(req.ip ?? "") && req.socket?.remoteAddress) Object.defineProperty(req, "ip", { value: req.socket.remoteAddress, configurable: true });
     next();
   });
-  // helmet's defaults, except images may come from any https host: the live map draws tiles from a tile server
-  // (OpenStreetMap by default, or VITE_MAP_TILE_URL).
+  // helmet's defaults, except images may come from any https host (school logos may be served from external CDNs).
   app.use(helmet({
     contentSecurityPolicy: {
       directives: { "img-src": ["'self'", "data:", "https:"] },
@@ -62,9 +59,6 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
     drive, driveRootName: pdfStorage.rootName, pdfStorageNote: { mode: pdfStorage.mode, missing: pdfStorage.missing }, limits: pdfLimits,
   });
   const enrolments = createEnrolmentsModule({ db, catalog: catalog.service, requireSession: requireSession(auth.service), drive });
-  const liveLocation = createLiveLocationModule({ db, catalog: catalog.service, requireSession: requireSession(auth.service), policy: config.liveLocation?.policy, limits: config.liveLocation?.limits });
-
-  const mobile = createMobileModule({ auth: auth.service, liveLocation: liveLocation.service, limits: config.mobile?.limits });
 
   const admin = express.Router();
   admin.use((req, res, next) => {
@@ -76,7 +70,7 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   admin.use("/auth", staff.authRouter);
   admin.use(staff.requireStaff);
   // The staff API is for Sales and is itinerary-only: the itinerary routes check "Sales, and assigned to this trip" themselves.
-  // There is no admin identity, no admin portal and no school, trip, staff, assignment, binding or live-location route here:
+  // There is no admin identity, no admin portal and no school, trip, staff, assignment or binding route here:
   // those are developer commands (scripts/ops.js). Any other address under /api/admin is a plain 404.
   admin.use(requireRole("sales"));
   admin.use(itinerary.router);
@@ -96,8 +90,6 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   app.use(auth.mountPath, auth.router);
   app.use(onboarding.mountPath, onboarding.router);
   app.use(enrolments.mountPath, portalIdentity, enrolments.router);
-  app.use(liveLocation.mountPath, liveLocation.router);
-  app.use(mobile.mountPath, mobile.router);
   app.use("/api/admin", portalIdentity, admin);
   app.use("/api/join", catalog.joinRouter);
   app.use("/api/school-logos", catalog.logoRouter);
@@ -107,5 +99,5 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   app.use(notFoundHandler);
   app.use(createErrorHandler({ logger }));
 
-  return { app, lifecycle: { beginShutdown: health.beginShutdown }, health, services: { itinerary: itinerary.service, itineraryOperations: itinerary.operations, tripDocuments: tripDocuments.service, staffManagement: staff.management, catalogService: catalog.service, staff: staff.service, catalog: catalog.service, emailOtp: emailOtp.service, registrations: registrations.service, auth: auth.service, onboarding: onboarding.service, enrolments: enrolments.service, liveLocation: liveLocation.service, passwordGate } };
+  return { app, lifecycle: { beginShutdown: health.beginShutdown }, health, services: { itinerary: itinerary.service, itineraryOperations: itinerary.operations, tripDocuments: tripDocuments.service, staffManagement: staff.management, catalogService: catalog.service, staff: staff.service, catalog: catalog.service, emailOtp: emailOtp.service, registrations: registrations.service, auth: auth.service, onboarding: onboarding.service, enrolments: enrolments.service, passwordGate } };
 }

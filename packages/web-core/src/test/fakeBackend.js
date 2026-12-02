@@ -44,10 +44,6 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
     refreshOk: true, // false: the sign-in is over, so renewal is refused
     submissions: 0, // how many submissions the "server" actually processed
     pdfAfterSubmit: "stored",
-    // Live location, like the server (one trip, the current enrolment): `live.teamLead` is null for a parent, or
-    // { canShare } for the team lead staff chose; `liveSends` records every position the "server" stored.
-    live: { state: "not_started", location: null, sharingSince: null, teamLead: null, tripActive: true },
-    liveSends: [],
     pdfPollsUntilStored: 0,
     // The itinerary Sales keep for the current trip, as the server returns it (read-only for the participant).
     itinerary: [],
@@ -55,17 +51,6 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
     // Each entry: { id, displayName, mimeType, sizeBytes }.
     tripDocuments: {},
   };
-  /** Live location answers only for the caller's own current enrolment, like the server (anything else: 404). */
-  const liveScope = (id, fn) => (id && id === state.currentId ? fn() : apiError(404, "NOT_FOUND"));
-  const liveView = () => ({
-    trip: state.trip && { title: state.trip.title, destination: state.trip.destination ?? null, school: state.trip.school, branch: state.trip.branch ?? null, status: state.live.tripActive ? "active" : "closed" },
-    state: state.live.tripActive ? state.live.state : "ended",
-    location: state.live.tripActive ? state.live.location : null,
-    sharingSince: state.live.sharingSince,
-    teamLead: state.live.teamLead ? { canShare: state.live.tripActive, sharingHere: Boolean(state.live.sharingHere) } : null,
-    policy: { updateIntervalSeconds: 300, staleAfterSeconds: 720 },
-    serverTime: new Date().toISOString(),
-  });
   const newId = () => `00000000-0000-4000-9000-${String(++state.seq).padStart(12, "0")}`;
   const payment = (t) => (t?.paymentMode === "payment" ? { required: true, status: "not_configured" } : { required: false, status: "not_required" });
   const isJoin = (a) => Boolean(state.join && a && ["school", "branch", "trip"].every((k) => a[k] === state.join.address[k]));
@@ -261,26 +246,6 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
       if (state.form?.status !== "submitted") return apiError(409, "FORM_NOT_SUBMITTED");
       if (state.pdfStatus === "failed") state.pdfStatus = "pending";
       return reply(state.pdfStatus === "pending" ? 202 : 200, { pdf: { status: state.pdfStatus } });
-    }),
-    "GET /api/live-location": (body, query) => liveScope(query.get("enrolment"), () => reply(200, liveView())),
-    "POST /api/live-location/start": (body) => liveScope(body.enrolmentId, () => {
-      if (!state.live.teamLead) return apiError(403, "NOT_TEAM_LEAD");
-      if (!state.live.tripActive) return apiError(409, "TRIP_NOT_ACTIVE");
-      if (!state.live.sharingHere) Object.assign(state.live, { state: "waiting", location: null, sharingSince: new Date().toISOString(), sharingHere: true });
-      return reply(200, liveView());
-    }),
-    "POST /api/live-location/location": (body) => liveScope(body.enrolmentId, () => {
-      if (!state.live.teamLead) return apiError(403, "NOT_TEAM_LEAD");
-      if (!state.live.tripActive) return apiError(409, "TRIP_NOT_ACTIVE");
-      if (!state.live.sharingHere) return apiError(409, "NOT_SHARING");
-      state.liveSends.push(body);
-      Object.assign(state.live, { state: "live", location: { latitude: body.latitude, longitude: body.longitude, accuracyM: body.accuracy ?? null, capturedAt: body.capturedAt, receivedAt: new Date().toISOString() } });
-      return reply(200, liveView());
-    }),
-    "POST /api/live-location/stop": (body) => liveScope(body.enrolmentId, () => {
-      if (!state.live.teamLead) return apiError(403, "NOT_TEAM_LEAD");
-      Object.assign(state.live, { state: "stopped", location: null, sharingSince: null, sharingHere: false });
-      return reply(200, liveView());
     }),
     "DELETE /api/onboarding": (body, query) => inScope(query.get("enrolment"), () => {
       if (state.form?.status === "submitted") return apiError(409, "FORM_SUBMITTED");

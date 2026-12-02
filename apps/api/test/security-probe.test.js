@@ -50,7 +50,6 @@ const PARENT_ROUTES = [
   ["post", "/api/onboarding/submit", {}],
   ["get", "/api/onboarding/pdf"],
   ["delete", "/api/onboarding"],
-  ["get", "/api/live-location"],
 ];
 const STAFF_ROUTES = [
   ["get", "/api/admin/schools"],
@@ -61,13 +60,8 @@ const STAFF_ROUTES = [
   ["post", "/api/admin/staff", {}],
   ["get", "/api/admin/auth/session"],
 ];
-const MOBILE_ROUTES = [
-  ["get", "/api/mobile/me"],
-  ["get", "/api/mobile/trips"],
-];
-
 describe("nobody signed in", () => {
-  for (const [method, path, body] of [...PARENT_ROUTES, ...STAFF_ROUTES, ...MOBILE_ROUTES]) {
+  for (const [method, path, body] of [...PARENT_ROUTES, ...STAFF_ROUTES]) {
     it(`${method.toUpperCase()} ${path} is refused with 401`, async () => {
       const res = await call(method, path, body);
       assert.equal(res.status, 401, JSON.stringify(res.body));
@@ -76,9 +70,9 @@ describe("nobody signed in", () => {
 });
 
 describe("one kind of account cannot use another kind's routes", () => {
-  it("a parent's cookie opens no staff or mobile route", async () => {
+  it("a parent's cookie opens no staff route", async () => {
     const { cookie } = await parentOnTrip("parent@example.com");
-    for (const [method, path, body] of [...STAFF_ROUTES, ...MOBILE_ROUTES]) {
+    for (const [method, path, body] of STAFF_ROUTES) {
       const res = await call(method, path, body, cookie);
       assert.equal(res.status, 401, `${method} ${path} -> ${res.status}`);
     }

@@ -2,7 +2,6 @@ import { LoaderCircle, LogOut } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { logout } from "../../api/authApi.js";
-import { stopLiveSharing } from "../../liveLocation/liveSharing.js";
 import { enrolInTrip, enrolmentErrorMessage, resumeTarget } from "../../api/enrolmentApi.js";
 import { loadOnboarding, onboardingErrorMessage, saveDraft } from "../../api/onboardingApi.js";
 import { logoForSchool } from "../../portal/deployment.js";
@@ -123,7 +122,6 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
   };
 
   const sessionEnded = useCallback(() => {
-    stopLiveSharing({ notifyServer: false }).catch(() => {}); // the sign-in is over; the server already treats sharing as stopped
     onSignedOut("Your session has ended. Please log in again.");
   }, [onSignedOut]);
 
@@ -139,7 +137,6 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
     setLogoutError("");
     try {
       await flushRef.current(); // don't lose pending edits
-      await stopLiveSharing({ notifyServer: true }).catch(() => {}); // a team lead signing out stops sharing (and wipes the position)
       await logout();
       onSignedOut();
     } catch {

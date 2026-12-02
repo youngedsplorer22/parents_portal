@@ -16,7 +16,7 @@ const PDF = "GET /api/onboarding/pdf";
 const STATUS = "GET /api/onboarding/pdf/status";
 const RETRY = "POST /api/onboarding/pdf/retry";
 const SUBMIT = "POST /api/onboarding/submit";
-const SECTIONS = ["Personal Details", "Payment Status", "Itinerary", "Insurance", "Train / Flight Tickets", "Live Tracking"];
+const SECTIONS = ["Personal Details", "Payment Status", "Itinerary", "Insurance", "Train / Flight Tickets"];
 const PLACEHOLDERS = {
   "Payment Status": "Payment information will be available here soon.",
 };
@@ -162,7 +162,7 @@ describe("the sidebar", () => {
       expect(await screen.findByRole("heading", { level: 1, name })).toBeInTheDocument();
       expect(navItem(name)).toHaveAttribute("aria-current", "page");
       expect(within(nav()).getAllByRole("link").filter((l) => l.getAttribute("aria-current") === "page")).toHaveLength(1);
-      expect(window.location.hash).toBe(`#${{ "Payment Status": "payment-status", Itinerary: "itinerary", Insurance: "insurance", "Train / Flight Tickets": "tickets", "Live Tracking": "live-tracking" }[name]}`);
+      expect(window.location.hash).toBe(`#${{ "Payment Status": "payment-status", Itinerary: "itinerary", Insurance: "insurance", "Train / Flight Tickets": "tickets" }[name]}`);
     }
     await user.click(navItem("Personal Details"));
     expect(await screen.findByRole("heading", { level: 1, name: "Personal Details" })).toBeInTheDocument();
@@ -192,7 +192,7 @@ describe("the sidebar", () => {
   });
 });
 
-describe("the sections that are still placeholders (Live Tracking has its own tests: LiveTracking.test.jsx)", () => {
+describe("the sections that are still placeholders", () => {
   for (const [name, text] of Object.entries(PLACEHOLDERS)) {
     it(`${name}: only its heading and "${text}", with nothing made up`, async () => {
       open(submitted());

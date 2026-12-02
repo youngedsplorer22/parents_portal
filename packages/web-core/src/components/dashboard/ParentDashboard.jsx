@@ -2,7 +2,6 @@ import { Menu } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import InsuranceSection from "./InsuranceSection.jsx";
 import ItinerarySection from "./ItinerarySection.jsx";
-import LiveTrackingSection from "./LiveTrackingSection.jsx";
 import PersonalDetailsSection from "./PersonalDetailsSection.jsx";
 import PlaceholderSection from "./PlaceholderSection.jsx";
 import TransportSection from "./TransportSection.jsx";
@@ -14,7 +13,7 @@ import { DASHBOARD_SECTIONS, sectionFromHash } from "./sections.js";
  * refresh, a bookmark and the browser's Back button all land where the parent was. The server's word is final on
  * everything shown here; nothing on this page changes the registration.
  */
-export default function ParentDashboard({ data, pdfPollMs, pdfMaxPolls, onSessionEnded, liveRefreshMs }) {
+export default function ParentDashboard({ data, pdfPollMs, pdfMaxPolls, onSessionEnded }) {
   const [active, setActive] = useState(() => sectionFromHash(window.location.hash));
   const [open, setOpen] = useState(false);
   const headingRef = useRef(null);
@@ -113,8 +112,6 @@ export default function ParentDashboard({ data, pdfPollMs, pdfMaxPolls, onSessio
             pdfPollMs={pdfPollMs}
             pdfMaxPolls={pdfMaxPolls}
           />
-        ) : section.id === "live-tracking" && enrolmentId ? (
-          <LiveTrackingSection section={section} headingRef={headingRef} enrolmentId={enrolmentId} onSessionEnded={onSessionEnded} refreshMs={liveRefreshMs} />
         ) : section.id === "itinerary" && enrolmentId && enrolmentId !== "legacy" ? (
           <ItinerarySection section={section} headingRef={headingRef} enrolmentId={enrolmentId} onSessionEnded={onSessionEnded} />
         ) : section.id === "insurance" && enrolmentId && enrolmentId !== "legacy" ? (

@@ -92,7 +92,7 @@ server.on("error", (err) => {
 // something else happened to run). It never blocks a request and a failure is logged by message only.
 const HOUSEKEEPING_MS = 60 * 60 * 1000;
 async function housekeeping() {
-  for (const [name, service] of [["parent sessions", services.auth], ["staff sessions", services.staff], ["live locations", services.liveLocation]]) {
+  for (const [name, service] of [["parent sessions", services.auth], ["staff sessions", services.staff]]) {
     try {
       await service.purgeExpired();
     } catch (err) {

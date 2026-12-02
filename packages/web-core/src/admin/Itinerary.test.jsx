@@ -50,7 +50,7 @@ describe("the Sales portal is itinerary only", () => {
     await waitFor(() => expect(stat.textContent).toBe("1"));
   });
 
-  it("schools, trips, Create a tour and live location have no screen in the Sales portal, and nothing is asked of the server", async () => {
+  it("schools, trips and Create a tour have no screen in the Sales portal, and nothing is asked of the server", async () => {
     const { be, mine } = salesWorld();
     for (const path of ["/sales/schools", "/sales/schools/new", "/sales/trips", `/sales/trips/${mine.id}`, `/sales/trips/${mine.id}/links`, "/sales/tours/new", "/sales/staff"]) {
       const view = at(path);

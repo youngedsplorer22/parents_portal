@@ -56,8 +56,6 @@ describe("Sales may use only the itinerary routes: every other staff address doe
     ["patch", `/api/admin/trips/${tripA.id}`, { title: "Changed" }],
     ["post", `/api/admin/trips/${tripA.id}/status`, { status: "active" }],
     ["post", `/api/admin/trips/${tripA.id}/public-registration`, { enabled: true }],
-    ["get", `/api/admin/trips/${tripA.id}/live-location`],
-    ["put", `/api/admin/trips/${tripA.id}/live-location/team-lead`, { enrolmentId: "00000000-0000-4000-8000-000000000000" }],
     ["get", "/api/admin/audit"],
     ["get", "/api/admin/staff"],
     ["post", "/api/admin/staff", { email: "x@example.com", name: "X" }],

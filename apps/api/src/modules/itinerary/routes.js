@@ -6,7 +6,7 @@ import { itemCreateSchema, itemUpdateSchema } from "./validation.js";
 /**
  * The Sales itinerary API. Mounted under /api/admin AFTER requireStaff. Only a Sales account gets in at all; the service then
  * lets it touch only the trips a developer assigned to it. Nothing else exists under /api/admin: no school, trip, staff,
- * assignment, binding or live-location route.
+ * assignment or binding route.
  *
  *   GET    /itinerary/trips                         the trips assigned to the caller
  *   GET    /trips/:tripId/itinerary                 their items

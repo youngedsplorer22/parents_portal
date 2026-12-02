@@ -92,7 +92,7 @@ describe("a parent's workflows still work through a public portal", () => {
 
     // Each of these must give through the portal exactly what the API gives when asked directly: the portal adds nothing and
     // blocks nothing here. (A draft has no PDF yet, so the API itself answers 409 for the PDF calls.)
-    for (const target of ["/api/auth/session", "/api/onboarding", "/api/enrolments/resume", "/api/onboarding/pdf/status", "/api/onboarding/pdf", `/api/live-location?enrolment=${UUID}`]) {
+    for (const target of ["/api/auth/session", "/api/onboarding", "/api/enrolments/resume", "/api/onboarding/pdf/status", "/api/onboarding/pdf"]) {
       const direct = await h.api.get(target, { cookie });
       const viaPortal = await publicSite.get(target, { cookie });
       assert.equal(viaPortal.status, direct.status, target);
@@ -101,7 +101,6 @@ describe("a parent's workflows still work through a public portal", () => {
     assert.equal((await publicSite.get("/api/auth/session", { cookie })).status, 200);
     assert.equal((await publicSite.get("/api/onboarding", { cookie })).status, 200);
     assert.equal((await publicSite.get("/api/enrolments/resume", { cookie })).status, 200);
-    assert.equal((await publicSite.get(`/api/live-location?enrolment=${UUID}`)).status, 401, "without a session the API says 401");
     assert.equal((await publicSite.post("/api/auth/logout", undefined, { cookie })).status, 200);
   });
 
@@ -196,13 +195,7 @@ describe("what a portal will not forward", () => {
     assert.equal((await staffSite.get("/api/health/ready")).status, 404);
   });
 
-  it("the mobile routes stay on the API for later, and no portal forwards them", async () => {
-    const direct = await h.api.post("/api/mobile/auth/login", { email: "x@example.com", password: "whatever-1234" });
-    assert.notEqual(direct.status, 404, "the API still serves the mobile routes");
-    for (const site of [publicSite, staffSite]) {
-      assert.equal((await site.post("/api/mobile/auth/login", { email: "x@example.com", password: "whatever-1234" })).status, 404);
-      assert.equal((await site.get("/api/mobile/me")).status, 404);
-    }
+  it("the health check is for Railway, not for a portal, and no portal forwards it", async () => {
     const health = await h.api.get("/api/health");
     assert.equal(health.status, 200, "the API's health check is for Railway, not for a portal");
   });
@@ -297,7 +290,7 @@ describe("the proxy's body limits are the API's own, byte for byte", () => {
     });
   }
 
-  it("the routes that need a session: draft save (64 KB), enrolment (2 KB) and live location (1 KB)", async () => {
+  it("the routes that need a session: draft save (64 KB) and enrolment (2 KB)", async () => {
     const reg = await register(publicSite, "limits@example.com", tripD);
     assert.equal(reg.status, 201, JSON.stringify(reg.body));
     const cookie = reg.setCookie.find((c) => c.startsWith("pp_access=")).split(";")[0];
@@ -307,7 +300,7 @@ describe("the proxy's body limits are the API's own, byte for byte", () => {
       try { json = await res.json(); } catch { /* none */ }
       return { status: res.status, body: json };
     };
-    for (const [method, target, limit] of [["PUT", "/api/onboarding", 64 * KB], ["POST", "/api/enrolments", 2 * KB], ["POST", "/api/live-location/start", 1 * KB]]) {
+    for (const [method, target, limit] of [["PUT", "/api/onboarding", 64 * KB], ["POST", "/api/enrolments", 2 * KB]]) {
       const apiAt = await send(h.base, method, target, filler(limit));
       const apiOver = await send(h.base, method, target, filler(limit + 1));
       const portalAt = await send(publicSite.base, method, target, filler(limit));

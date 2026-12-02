@@ -1,11 +1,10 @@
-// TEST FIXTURE: a private HTTP server that exposes the old admin-shaped routes (schools, trips, staff, live location,
+// TEST FIXTURE: a private HTTP server that exposes the old admin-shaped routes (schools, trips, staff,
 // assignments, bindings) acting as the developer. The product has none of these routes; the tests use this only to set up data
 // through the same services and validation the developer commands use. It is never part of the app (src/app.js).
 import express from "express";
 import { createErrorHandler } from "../../src/middleware/error-handler.js";
 import { createCatalogAdminRouter } from "./fixture-catalog-routes.js";
 import { createFixtureOperationsRouter } from "./fixture-itinerary-routes.js";
-import { createLiveLocationStaffRouter } from "./fixture-live-location-routes.js";
 import { createStaffAdminRouter } from "./fixture-staff-routes.js";
 import { listAudit } from "../../src/modules/staff/audit.js";
 
@@ -22,7 +21,6 @@ export async function startAdminFixture({ services, db, actor = FIXTURE_ACTOR })
   admin.use(express.json({ limit: "8kb", inflate: false }));
   admin.use("/staff", createStaffAdminRouter({ management: services.staffManagement }));
   admin.use(createCatalogAdminRouter({ catalog: services.catalogService, listAudit: (o) => listAudit(db, o) }));
-  admin.use(createLiveLocationStaffRouter({ service: services.liveLocation }));
   admin.use(createFixtureOperationsRouter({ operations: services.itineraryOperations, actor }));
   app.use("/api/admin", admin);
   app.use(createErrorHandler({ logger: { error() {}, warn() {} } }));

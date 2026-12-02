@@ -18,7 +18,6 @@ export function createFakeAdmin({ role = "sales", signedIn = true, schools = [],
     staff: STAFF[role], signedIn, schools: [...schools], trips: [...trips], calls: [], queued: {}, joinResponses, hosts,
     // everyone on the staff list: the signed-in person (an admin or sales) plus whoever the test adds
     team: team ?? [{ id: id(), ...STAFF.admin, status: "active", hasPassword: true }, ...(role === "sales" ? [me] : [])],
-    live: {}, // tripId -> { candidates, teamLeadEnrolmentId, state, location }
     itinerary: {}, // tripId -> items
     assignments: [], // { staffId, tripId }: preserved but no longer used for access control
     deployedTripId: null, // the single trip this deployment is configured for (set via assign())

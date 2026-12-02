@@ -24,12 +24,6 @@ const writes = [
   ["post", "/api/onboarding/submit", {}],
   ["del", "/api/onboarding"],
   ["post", "/api/enrolments", {}],
-  ["post", "/api/live-location/start", {}],
-  ["post", "/api/live-location/location", {}],
-  ["post", "/api/live-location/stop", {}],
-  ["post", "/api/mobile/auth/login", { email: "a@example.com", password: "x" }],
-  ["post", "/api/mobile/auth/refresh", { refreshToken: "x" }],
-  ["post", "/api/mobile/auth/logout", {}],
   ["post", "/api/admin/auth/login", { email: "a@example.com", password: "x" }],
   ["post", "/api/admin/auth/password/request", { email: "a@example.com" }],
 ];

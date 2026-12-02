@@ -337,7 +337,7 @@ describe("changing your own password while signed in", () => {
 // ---- Backend authorization on EVERY staff API ------------------------------------------------------
 // The Sales API is only sign-in, password and itinerary. Every route it declares is listed here with who may call it; a new route
 // that is not classified fails the last test, so a protected API can't be added without deciding its permissions. There is no
-// admin route: nothing for schools, trips, staff, assignments, portal bindings or live location exists under /api/admin.
+// admin route: nothing for schools, trips, staff, assignments or portal bindings exists under /api/admin.
 const SALES_ONLY = [
   ["get", "/itinerary/trips"], ["get", "/trips/:id/itinerary"], ["post", "/trips/:id/itinerary"], ["patch", "/trips/:id/itinerary/:id"], ["delete", "/trips/:id/itinerary/:id"],
 ];
@@ -347,8 +347,7 @@ const SIGNED_IN = [["get", "/auth/session"], ["post", "/auth/password"]];
 const ZERO = "00000000-0000-4000-8000-000000000000";
 const OLD_ADMIN_ADDRESSES = [
   ["get", "/schools"], ["post", "/schools"], ["patch", `/schools/${ZERO}`], ["put", `/schools/${ZERO}/logo`], ["delete", `/schools/${ZERO}/logo`], ["get", "/trips"], ["post", `/schools/${ZERO}/trips`],
-  ["get", `/trips/${ZERO}`], ["patch", `/trips/${ZERO}`], ["post", `/trips/${ZERO}/status`], ["post", `/trips/${ZERO}/public-registration`], ["get", `/trips/${ZERO}/live-location`],
-  ["put", `/trips/${ZERO}/live-location/team-lead`], ["get", "/audit"], ["get", "/staff"], ["post", "/staff"], ["patch", `/staff/${ZERO}`],
+  ["get", `/trips/${ZERO}`], ["patch", `/trips/${ZERO}`], ["post", `/trips/${ZERO}/status`], ["post", `/trips/${ZERO}/public-registration`], ["get", "/audit"], ["get", "/staff"], ["post", "/staff"], ["patch", `/staff/${ZERO}`],
   ["get", `/trips/${ZERO}/assignments`], ["put", `/trips/${ZERO}/assignments/${ZERO}`], ["delete", `/trips/${ZERO}/assignments/${ZERO}`], ["get", "/portal-deployments"], ["put", "/portal-deployments/domestic_none"],
 ];
 

@@ -2,7 +2,6 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { resetSessionRenewal } from "../api/http.js";
-import { resetLiveSharing } from "../liveLocation/liveSharing.js";
 import { downloads } from "./downloads.js";
 
 // jsdom has no object URLs and can't save files: during each test, record each download (blob + file name) instead,
@@ -30,7 +29,6 @@ afterEach(() => {
   cleanup();
   downloads.length = 0;
   resetSessionRenewal(); // a refused renewal in one test must not carry into the next (a page reload clears it too)
-  resetLiveSharing(); // likewise a team lead's sharing loop
   if (typeof window !== "undefined") {
     URL.createObjectURL = original.create;
     URL.revokeObjectURL = original.revoke;

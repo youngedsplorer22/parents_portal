@@ -1,5 +1,5 @@
-// TEST FIXTURE. This is the old admin HTTP router, kept ONLY so the test suite can set up schools, trips and live-location
-// data over HTTP through the same validation and services as before. It is mounted by test/support/fixture-admin.js on a
+// TEST FIXTURE. This is the old admin HTTP router, kept ONLY so the test suite can set up schools and trips
+// over HTTP through the same validation and services as before. It is mounted by test/support/fixture-admin.js on a
 // private test server. The product has no admin route: nothing under src/ imports this file.
 import express from "express";
 import { parseBody } from "../../src/modules/email-otp/validation.js";

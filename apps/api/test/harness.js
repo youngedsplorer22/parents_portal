@@ -9,7 +9,7 @@ const SEC = 1000;
 export const STAFF_PASSWORD = "staff-passphrase-123";
 
 /** The real app on a random local port, with a capturing sender and a controllable OTP clock. */
-export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passwordHashing, renderPdf, pdfRendering, drive, pdfStorage, liveLocation, mobile, trustProxyHops }) {
+export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passwordHashing, renderPdf, pdfRendering, drive, pdfStorage, trustProxyHops }) {
   const clock = fakeClock();
   const sender = captureSender();
   const logged = [];
@@ -21,7 +21,7 @@ export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passw
     config: {
       trustProxyHops,
       portalSecrets,
-      otp: testOtpConfig(), auth: testAuthConfig(auth), staff: testStaffConfig(staff), passwordHashing, pdfRendering, liveLocation, mobile,
+      otp: testOtpConfig(), auth: testAuthConfig(auth), staff: testStaffConfig(staff), passwordHashing, pdfRendering,
       pdfStorage: pdfStorage ?? (drive ? { mode: "google-drive", drive: { clientId: drive.options.clientId, clientSecret: drive.options.clientSecret, refreshToken: drive.options.refreshToken, account: drive.options.account }, missing: [], rootName: "Young Edsplorer" } : undefined),
     },
     driveEndpoints: drive ? { apiBase: drive.options.apiBase, uploadBase: drive.options.uploadBase, tokenUrl: drive.options.tokenUrl, timeoutMs: 1500 } : undefined,
