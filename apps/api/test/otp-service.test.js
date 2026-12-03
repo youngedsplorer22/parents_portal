@@ -467,6 +467,11 @@ describe("retention", () => {
 
 describe("staff codes live 15 minutes; every other code is unchanged", () => {
   const STAFF = "staff_password";
+  // A staff code is only ever stored on an existing staff account (insertOtp creates no stub for this purpose), so these
+  // tests need one. Same fixture as staff-sales-otp-delivery.test.js. resetTables() removes it, so call this again after one.
+  const staffAccount = () =>
+    pool.query("INSERT INTO login_details (email_normalized, first_name, last_name, role) VALUES ($1, $2, 'Sales', 'sales')", [EMAIL, EMAIL.split("@")[0]]);
+  beforeEach(staffAccount);
 
   it("a staff code is valid at 14:59.999 and expired at exactly 15:00, judged on the stored expiry", async () => {
     await service.send({ email: EMAIL, purpose: STAFF });
@@ -477,6 +482,7 @@ describe("staff codes live 15 minutes; every other code is unchanged", () => {
     assert.equal((await service.verify({ email: EMAIL, purpose: STAFF, code })).verified, true);
 
     await resetTables(pool);
+    await staffAccount();
     build();
     await service.send({ email: EMAIL, purpose: STAFF });
     clock.advance(900 * SEC);
@@ -523,6 +529,7 @@ describe("staff codes live 15 minutes; every other code is unchanged", () => {
     assert.equal(await errorCode(service.verify({ email: EMAIL, purpose: STAFF, code })), "TOO_MANY_ATTEMPTS", "locked even for the right code");
 
     await resetTables(pool);
+    await staffAccount();
     build();
     await service.send({ email: EMAIL, purpose: STAFF });
     const ok = await service.verify({ email: EMAIL, purpose: STAFF, code: sender.last().code });
