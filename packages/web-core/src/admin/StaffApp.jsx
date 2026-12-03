@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Briefcase, LayoutDashboard, ListChecks, LoaderCircle, LogOut } from "lucide-react";
 import { adminErrorMessage, getStaffSession, staffLogout } from "./adminApi.js";
-import SalesLogin from "./SalesLogin.jsx";
 import ItineraryListPage from "./ItineraryListPage.jsx";
 import ItineraryPage from "./ItineraryPage.jsx";
 import DashboardPage from "./DashboardPage.jsx";
 import ManageTripPage from "./ManageTripPage.jsx";
 import { PORTALS, StaffContext, homeOf, useStaff } from "./staffContext.js";
+
+// There is one login page for everyone (parents and Sales). A visitor with no Sales session is sent there; the server decides
+// from its database who they are once they have entered their email code. There is no separate Sales login screen.
+const COMMON_LOGIN = "/parent/login";
 
 /**
  * The Sales portal (/sales/...): sign in, the trips a developer assigned to this person, and their itineraries. Nothing else.
@@ -40,14 +43,14 @@ export default function StaffApp({ portal = "sales" }) {
         element={
           session.status === "in" ? <Navigate to={homeOf()} replace />
             : session.status === "loading" ? loading
-            : <SalesLogin portal={portal} notice={session.notice ?? session.error} onSignedIn={(staff) => setSession({ status: "in", staff })} />
+            : <Navigate to={COMMON_LOGIN} replace />
         }
       />
       <Route
         path="*"
         element={
           session.status === "loading" ? loading
-            : session.status !== "in" ? <Navigate to={`${info.base}/login`} replace />
+            : session.status !== "in" ? <Navigate to={COMMON_LOGIN} replace />
             : (
               <div className={`admin admin-portal-${portal}`}>
                 <StaffContext.Provider value={value}>

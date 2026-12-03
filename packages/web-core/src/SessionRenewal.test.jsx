@@ -148,7 +148,7 @@ describe("staff: the Sales portal renews too", () => {
     expect(storageIsEmpty()).toBe(true);
   });
 
-  it("when the staff sign-in is over, the login comes back with a notice", async () => {
+  it("when the staff sign-in is over, the common login comes back", async () => {
     const { be } = world();
     at("/sales/itineraries");
     await user.click(await screen.findByRole("link", { name: "Jaipur 2027" }));
@@ -158,8 +158,8 @@ describe("staff: the Sales portal renews too", () => {
     await user.type(screen.getByLabelText("Day"), "1");
     await user.type(screen.getByLabelText("Title"), "Arrive");
     await user.click(screen.getByRole("button", { name: "Add to itinerary" }));
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(screen.getByText("Your session has ended. Please log in again.")).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Login" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sales dashboard" })).not.toBeInTheDocument();
     expect(be.calls(STAFF_REFRESH)).toHaveLength(1);
   });
 });

@@ -19,7 +19,7 @@ const RetiredLink = HAS_PARENT ? lazy(() => import("./join/RetiredLink.jsx")) : 
 
 /**
  * The URL map: three separate experiences, coexisting on the same host in every public portal build.
- *   Sales portal    /sales/login, /sales/dashboard, /sales/itineraries[/:tripId]   (sales accounts only;
+ *   Sales portal    /sales/dashboard, /sales/itineraries[/:tripId]   (sales accounts only;
  *                   itinerary only, and only for trips a developer assigned to them). There is no admin portal.
  *   Parent portal   /parent and /parent/login (register or log in), /parent/registrations/:id (one of their own),
  *                   /join/:school/:branch/:trip[/continue] (a trip's registration link, shared by Sales)
@@ -63,7 +63,7 @@ export default function AppRoutes({ target = "all", deployment = null }) {
       <Routes>
         {staff && <Route path="/sales/*" element={<StaffApp key="sales" portal="sales" />} />}
         {/* Root is the parent landing page when parent routes are present (every public portal). The staff-only build
-            has no parent routes, so / redirects to /sales there. Sales staff reach /sales/login from the parent page. */}
+            has no parent routes, so / redirects to /sales there. Sales staff sign in on the common login page (/parent/login); /sales/* with no Sales session redirects there. */}
         {staff && !parent && <Route path="/" element={<Navigate to="/sales" replace />} />}
         {parent && <Route path="/" element={<PublicLanding target={target} />} />}
         {parent && <Route path="/parent" element={<App />} />}

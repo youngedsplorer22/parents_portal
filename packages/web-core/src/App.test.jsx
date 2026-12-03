@@ -423,6 +423,36 @@ describe("login", () => {
     expect(be.calls(LOGIN)[1].body.verificationToken).toBe(TOKEN);
   });
 
+  it("a registered Sales address uses this same page: its code opens the Sales dashboard, with no role choice and no parent sign-in", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const be = createFakeBackend();
+    be.queue(VERIFY, () => reply(200, { verified: true, authenticated: true, role: "sales", staff: { email: "sales@example.com", name: "Sam Sales", role: "sales" } }));
+    await goToLogin();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/sales|role/i)).not.toBeInTheDocument();
+    await user.type(field(/email address/i), "Sales@Example.com");
+    await user.click(screen.getByRole("button", { name: /Send OTP/ }));
+    await screen.findByRole("heading", { name: "Enter verification code" });
+    await enterCode();
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/sales/dashboard"));
+    expect(be.calls(SEND)[0].body).toEqual({ email: "sales@example.com", purpose: "login" });
+    expect(be.calls(VERIFY)[0].body).toEqual({ email: "sales@example.com", purpose: "login", code: "482913" });
+    expect(be.calls(LOGIN), "the parent sign-in is never called for Sales").toHaveLength(0);
+    expect(storageIsEmpty()).toBe(true);
+  });
+
+  it("a parent's verified code never opens the Sales dashboard", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const be = createFakeBackend({ accounts: ["parent@example.com"] });
+    await loginToCode(be);
+    await enterCode();
+    await signedInHome();
+    expect(assign).not.toHaveBeenCalled();
+    expect(be.calls(LOGIN)).toHaveLength(1);
+  });
+
   it("a send error stays on the login form", async () => {
     const be = createFakeBackend();
     be.queue(SEND, apiError(429, "RATE_LIMITED", { retryAfterSeconds: 60 }));

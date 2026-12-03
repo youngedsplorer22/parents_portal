@@ -33,6 +33,9 @@ export const resendEmailOtp = async (email, { signal, purpose } = {}) =>
 /** -> { verificationToken, verificationTokenExpiresInSeconds } (kept in memory by the caller only) */
 export async function verifyEmailOtp(email, code, { signal, purpose } = {}) {
   const data = await post("/verify", { ...challengeRequest(email, purpose), code }, signal);
+  // The common login page serves parents and Sales alike. For a registered Sales address the server answers with a Sales
+  // session (set in HttpOnly cookies) instead of a verification token; the role is the server's decision, from its database.
+  if (data.verified === true && data.authenticated === true && data.role === "sales") return { salesSession: true };
   if (data.verified !== true || typeof data.verificationToken !== "string" || data.verificationToken === "") {
     throw new ApiError("SERVER_ERROR");
   }

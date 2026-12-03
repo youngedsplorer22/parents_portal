@@ -157,7 +157,7 @@ New registrations stop and its public page is switched off. Everyone who already
 npm run ops -- sales:allow --email priya@company.com --name "Priya Sharma"
 ```
 
-Only an address added this way can log in. The person opens the portal they are assigned to (`/sales/login`) and signs in with a one-time code sent to that email. Sales have no password, so there is nothing for you to type, share or reset.
+Only an address added this way can log in. The person opens the portal they are assigned to, uses the common login page (Send OTP, no password) and signs in with a one-time code sent to that email. Sales have no password, so there is nothing for you to type, share or reset.
 
 **Give them a trip.** A Sales person sees no trip until you do this. One person can have many trips, and one trip can have many people:
 

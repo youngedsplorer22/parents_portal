@@ -13,7 +13,7 @@ apps/
   portal-domestic-free/      |  four public registration portals: thin apps (index.html, main.jsx, vite.config.js)
   portal-international-paid/ |  that call @pp/web-core with their own target.
   portal-international-free/ /
-  (portal-staff was retired: Sales sign in at /sales/login on the four public portals.)
+  (portal-staff was retired: Sales sign in on the common login page of the four public portals, with an emailed code; the server decides from its database whether an address is Sales or a parent.)
   mobile/                   Expo team-leader app (unchanged; not an npm workspace, keeps its own lockfile).
 packages/
   web-core/                 The React source (was frontend/). Still builds as the combined app, so the old single service works.

@@ -2,6 +2,7 @@ import { listAudit } from "./audit.js";
 import { createStaffAuthService } from "./auth-service.js";
 import { createStaffManagement } from "./management.js";
 import { requireRole, requireStaff, sameOriginForWrites } from "./middleware.js";
+import { createSalesLoginHandoff } from "./login-handoff.js";
 import { createStaffAuthRouter } from "./routes.js";
 
 export { requireRole, requireStaff, sameOriginForWrites };
@@ -19,6 +20,8 @@ export function createStaffModule({ db, config, emailOtp, logger }) {
     service,
     management,
     authRouter: createStaffAuthRouter({ service, config }),
+    // The common login page's "Send OTP" for a registered Sales address (see login-handoff.js). Mount before the generic OTP router.
+    loginHandoff: createSalesLoginHandoff({ db, emailOtp, service, config }),
     requireStaff: requireStaff(service),
     listAudit: (opts) => listAudit(db, opts),
   };

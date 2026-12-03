@@ -32,14 +32,15 @@ const info = (over = {}) => ({
 });
 
 describe("routing", () => {
-  it("'/' is the parent landing with a Sales login link; /sales/login is the Sales sign-in; /parent is the parent portal", async () => {
+  it("'/' is the parent landing with a Sales login link; /sales/login opens the common login; /parent is the parent portal", async () => {
     createFakeAdmin({ signedIn: false });
     const v = at("/");
     expect(await screen.findByRole("heading", { name: "Registration" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Sales staff? Log in" })).toHaveAttribute("href", "/sales/login");
     v.unmount();
-    const w = at("/sales/login");
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
+    const w = at("/sales/login"); // not a page of its own any more: it opens the one common login page
+    expect(await screen.findByRole("tab", { name: "Login" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sales log in" })).not.toBeInTheDocument();
     w.unmount();
     at("/parent");
     expect(await screen.findByRole("tab", { name: "Register" })).toBeInTheDocument();
@@ -176,97 +177,30 @@ describe("from the public page into registration", () => {
   });
 });
 
-describe("/sales/login: sign in with an emailed code (Sales have no password)", () => {
-  const SALES = "sales@example.com";
-  const askForCode = async (email = SALES) => {
-    await user.type(await screen.findByLabelText("Email address"), email);
-    await user.click(screen.getByRole("button", { name: /Send me a code/ }));
-    await screen.findByLabelText("6-digit code");
-  };
+describe("Sales use the one common login page (there is no separate Sales login screen)", () => {
+  const Here = () => <p data-testid="where">{useLocation().pathname}</p>;
+  const visit = (path) => render(<MemoryRouter initialEntries={[path]}><AppRoutes /><Here /></MemoryRouter>);
+  const where = () => screen.getByTestId("where").textContent;
 
-  it("has an email step only: no password field, no 'set a password' or 'forgot password' link, and no way to change a password", async () => {
+  it("/sales/login opens the common login: parent tabs, password field and Send OTP, with no role choice and no Sales-only screen", async () => {
     createFakeAdmin({ signedIn: false });
-    at("/sales/login");
-    await screen.findByRole("heading", { name: "Sales log in" });
-    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
-    expect(screen.queryByText(/forgot your password|first time/i)).not.toBeInTheDocument();
-    expect(document.querySelector('input[type="password"]')).toBeNull();
+    visit("/sales/login");
+    expect(await screen.findByRole("tab", { name: "Login" })).toBeInTheDocument();
+    expect(where()).toBe("/parent/login");
+    expect(screen.queryByRole("heading", { name: "Sales log in" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Young Edsplorer sales team only")).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Register" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Send OTP/ })).toBeInTheDocument();
+    expect(document.querySelector('input[type="password"]')).not.toBeNull();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   });
 
-  it("asks for the email, then the 6-digit code from the email, then signs in and opens the dashboard", async () => {
-    const be = createFakeAdmin({ role: "sales", signedIn: false });
-    at("/sales/login");
-    await askForCode();
-    expect(be.calls(/POST \/api\/admin\/auth\/otp\/send/)[0].body).toEqual({ email: SALES });
-    await user.type(screen.getByLabelText("6-digit code"), "123456");
-    await user.click(screen.getByRole("button", { name: /^Log in/ }));
-    expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
-    expect(be.calls(/POST \/api\/admin\/auth\/otp\/login/)[0].body).toEqual({ email: SALES, code: "123456" });
-  });
-
-  it("never says whether the address is a Sales account: the same message for any address", async () => {
-    createFakeAdmin({ signedIn: false });
-    at("/sales/login");
-    await askForCode("someone.else@example.com");
-    expect(screen.getByText(/If someone\.else@example\.com is a Sales account, a 6-digit code was sent to it\./)).toBeInTheDocument();
-  });
-
-  it("a wrong code shows a clear message, clears the code and stays on the code step", async () => {
-    createFakeAdmin({ role: "sales", signedIn: false });
-    at("/sales/login");
-    await askForCode();
-    await user.type(screen.getByLabelText("6-digit code"), "999999");
-    await user.click(screen.getByRole("button", { name: /^Log in/ }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/That code didn't work/);
-    expect(screen.getByLabelText("6-digit code")).toHaveValue("");
-    expect(screen.queryByRole("heading", { name: "Sales dashboard" })).not.toBeInTheDocument();
-  });
-
-  it("checks the email and the six digits before asking the server", async () => {
-    const be = createFakeAdmin({ signedIn: false });
-    at("/sales/login");
-    await user.click(await screen.findByRole("button", { name: /Send me a code/ }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Enter your email address.");
-    expect(be.calls(/otp\/send/)).toHaveLength(0);
-    await askForCode();
-    await user.type(screen.getByLabelText("6-digit code"), "123");
-    await user.click(screen.getByRole("button", { name: /^Log in/ }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Enter the 6-digit code from your email.");
-    expect(be.calls(/otp\/login/)).toHaveLength(0);
-  });
-
-  it("'Send a new code' asks the server for a new code, and 'Use a different email' returns to an empty-code email step", async () => {
-    const be = createFakeAdmin({ signedIn: false });
-    at("/sales/login");
-    await askForCode();
-    await user.click(screen.getByRole("button", { name: "Send a new code" }));
-    await waitFor(() => expect(be.calls(/POST \/api\/admin\/auth\/otp\/resend/)).toHaveLength(1));
-    expect(be.calls(/POST \/api\/admin\/auth\/otp\/resend/)[0].body).toEqual({ email: SALES });
-    await user.click(screen.getByRole("button", { name: "Use a different email" }));
-    expect(await screen.findByLabelText("Email address")).toBeInTheDocument();
-    expect(screen.queryByLabelText("6-digit code")).not.toBeInTheDocument();
-  });
-
-  it("the login screen is the portal's frosted card with the logo, and is NOT inside the .admin wrapper", async () => {
-    createFakeAdmin({ signedIn: false });
-    const view = at("/sales");
-    const heading = await screen.findByRole("heading", { name: "Sales log in" });
-    expect(heading.closest("main.parent-portal > section.glass-card > .auth-content")).not.toBeNull();
-    expect(heading.closest(".admin")).toBeNull();
-    expect(screen.getByAltText("Young Edsplorer")).toHaveClass("brand-logo");
-    expect(view.container.querySelector(".admin")).toBeNull();
-    expect(screen.getByLabelText("Email address").closest(".input-wrap")).not.toBeNull();
-    expect(screen.getByRole("button", { name: /Send me a code/ })).toHaveClass("primary-button");
-    expect(screen.getByText("Young Edsplorer sales team only")).toHaveClass("staff-caption");
-  });
-
-  it("a signed-in person who opens the login address is sent to the panel (no loop), and signed-out visitors cannot see protected pages", async () => {
-    const Here = () => <p data-testid="where">{useLocation().pathname}</p>;
-    const visit = (path) => render(<MemoryRouter initialEntries={[path]}><AppRoutes /><Here /></MemoryRouter>);
+  it("a signed-in Sales person who opens the login address is sent to the dashboard (no loop), and signed-out visitors cannot see protected pages", async () => {
     const inBe = createFakeAdmin();
     const view = visit("/sales/login");
     expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
-    expect(screen.getByTestId("where").textContent).toBe("/sales/dashboard");
+    expect(where()).toBe("/sales/dashboard");
     view.unmount();
     expect(inBe.calls(/auth\/session/).length).toBeGreaterThan(0);
 
@@ -274,8 +208,8 @@ describe("/sales/login: sign in with an emailed code (Sales have no password)", 
     // The old password pages no longer exist: they are just protected, unknown addresses.
     for (const path of ["/sales/staff", "/sales/dashboard", "/sales/password", "/sales/login/setup", "/sales/schools/x", "/sales/trips/x"]) {
       const v = visit(path);
-      expect(await screen.findByRole("heading", { name: "Sales log in" }), path).toBeInTheDocument();
-      expect(screen.getByTestId("where").textContent, path).toBe("/sales/login");
+      expect(await screen.findByRole("tab", { name: "Login" }), path).toBeInTheDocument();
+      expect(where(), path).toBe("/parent/login");
       v.unmount();
     }
     expect(outBe.calls(/api\/admin\/(staff|audit|schools|trips)/)).toHaveLength(0);
@@ -426,27 +360,18 @@ describe("three separate experiences: role-aware sign-in and redirects", () => {
   const Here = () => <p data-testid="where">{useLocation().pathname}</p>;
   const visit = (path) => render(<MemoryRouter initialEntries={[path]}><AppRoutes /><Here /></MemoryRouter>);
   const where = () => screen.getByTestId("where").textContent;
-  const signIn = async (email) => {
-    await user.type(await screen.findByLabelText("Email address"), email);
-    await user.click(screen.getByRole("button", { name: /Send me a code/ }));
-    await user.type(await screen.findByLabelText("6-digit code"), "123456");
-    await user.click(screen.getByRole("button", { name: /^Log in/ }));
-  };
-
-  it("a Sales account that signs in on the Admin log in page lands on the Sales dashboard", async () => {
+  it("a signed-out visit to the old Sales login address lands on the common login, where the backend decides the role after the code", async () => {
     createFakeAdmin({ role: "sales", signedIn: false });
     visit("/sales/login");
-    await screen.findByRole("heading", { name: "Sales log in" });
-    await signIn("sales@example.com");
-    expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
-    expect(where()).toBe("/sales/dashboard");
+    expect(await screen.findByRole("tab", { name: "Login" })).toBeInTheDocument();
+    expect(where()).toBe("/parent/login");
   });
 
-  it.each(["/sales", "/sales/dashboard", "/sales/schools/new", "/sales/trips/x/links"])("signed out, %s goes to the Sales log in", async (path) => {
+  it.each(["/sales", "/sales/dashboard", "/sales/schools/new", "/sales/trips/x/links"])("signed out, %s goes to the common login", async (path) => {
     const be = createFakeAdmin({ signedIn: false });
     visit(path);
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(where()).toBe("/sales/login");
+    expect(await screen.findByRole("tab", { name: "Login" })).toBeInTheDocument();
+    expect(where()).toBe("/parent/login");
     expect(be.calls(/GET \/api\/admin\/(schools|trips)/)).toHaveLength(0);
   });
 
@@ -477,13 +402,11 @@ describe("entry points: / is the Sales portal, /admin the Sales portal, parents 
   const SUBMITTED = { tourType: "domestic", role: "student", status: "submitted", data: { fullName: "Asha Rao" }, currentSection: "review", version: 4, updatedAt: "2026-10-01T00:00:00.000Z", submittedAt: "2026-10-01T00:00:00.000Z" };
   const TRIP = { address: { school: "sunrise-academy", branch: "main", trip: "shimla" }, school: "Sunrise Academy", title: "Shimla", destination: "Himachal Pradesh", tourType: "domestic" };
 
-  it("1. / in a fresh browser shows the Sales log in, never the parent form", async () => {
-    const be = createFakeAdmin({ signedIn: false });
-    staffVisit("/");
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(where()).toBe("/sales/login");
-    expect(screen.queryByRole("tab", { name: "Register" })).not.toBeInTheDocument();
-    expect(be.calls(/\/api\/(auth\/session|onboarding|enrolments)/)).toHaveLength(0); // the parent session is not even looked at
+  it("1. / in a fresh browser shows the parent landing, never a Sales screen", async () => {
+    createFakeAdmin({ signedIn: false });
+    visit("/");
+    expect(await screen.findByRole("heading", { name: "Registration" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sales log in" })).not.toBeInTheDocument();
   });
 
   it("2. / with a Sales session shows the Sales dashboard", async () => {
@@ -493,24 +416,20 @@ describe("entry points: / is the Sales portal, /admin the Sales portal, parents 
     expect(where()).toBe("/sales/dashboard");
   });
 
-  it("3. / with a parent session (and a submitted registration) shows the Sales log in, never the parent's registration", async () => {
+  it("3. a parent session never opens a Sales page: with no Sales session /sales/dashboard goes to the common login", async () => {
     const be = createFakeBackend({ signedIn: true, form: SUBMITTED });
     be.queue("GET /api/admin/auth/session", apiError(401, "UNAUTHENTICATED")); // no staff session
-    staffVisit("/");
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Registration submitted" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Asha Rao")).not.toBeInTheDocument();
-    expect(be.calls("GET /api/onboarding")).toHaveLength(0);
-    expect(be.calls("GET /api/enrolments/resume")).toHaveLength(0);
-    // and no general parent entry point on the staff log in (parents use their trip link)
-    expect(screen.queryByRole("link", { name: /Parent/ })).not.toBeInTheDocument();
+    visit("/sales/dashboard");
+    await waitFor(() => expect(where()).toBe("/parent/login"));
+    expect(screen.queryByRole("heading", { name: "Sales dashboard" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sales log in" })).not.toBeInTheDocument();
   });
 
-  it("4. /admin signed out shows the Admin log in", async () => {
+  it("4. /sales signed out goes to the common login", async () => {
     createFakeAdmin({ signedIn: false });
     visit("/sales");
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(where()).toBe("/sales/login");
+    expect(await screen.findByRole("tab", { name: "Login" })).toBeInTheDocument();
+    expect(where()).toBe("/parent/login");
   });
 
   it("5. /admin signed in as Admin shows the Admin dashboard", async () => {
@@ -520,10 +439,11 @@ describe("entry points: / is the Sales portal, /admin the Sales portal, parents 
     expect(where()).toBe("/sales/dashboard");
   });
 
-  it("6. /sales/login shows the Sales log in", async () => {
+  it("6. /sales/login shows the common login, not a Sales screen", async () => {
     createFakeAdmin({ signedIn: false });
     visit("/sales/login");
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Login" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sales log in" })).not.toBeInTheDocument();
   });
 
   it("7. a trip registration link opens that school's and trip's parent registration", async () => {

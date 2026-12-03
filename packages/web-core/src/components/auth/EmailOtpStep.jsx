@@ -108,7 +108,7 @@ export default function EmailOtpStep({ email, challenge, purpose, client, generi
     setBusy("verify");
     try {
       const result = await verifyCode(email, code, request());
-      onVerified({ token: result.verificationToken, expiresInSeconds: result.verificationTokenExpiresInSeconds });
+      onVerified(result.salesSession ? { salesSession: true } : { token: result.verificationToken, expiresInSeconds: result.verificationTokenExpiresInSeconds });
     } catch (err) {
       if (!mounted.current || err?.name === "AbortError") return;
       setError(otpErrorMessage(err));

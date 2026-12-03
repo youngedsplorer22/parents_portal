@@ -83,6 +83,8 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   // /api/health and /api/health/live: the process answers. /api/health/ready: the database answers and we are not shutting down.
   const health = createHealth({ db, timeoutMs: healthTimeoutMs, cacheMs: healthCacheMs });
   app.use("/api/health", health.router);
+  // A registered Sales address on the common login page is answered by the Sales code flow; everything else falls through.
+  app.use(emailOtp.mountPath, staff.loginHandoff);
   app.use(emailOtp.mountPath, emailOtp.router);
   // Which public portal a request really came from (from its secret): used to accept registrations only for that portal's trip.
   const portalIdentity = createPortalIdentity({ secrets: config.portalSecrets });

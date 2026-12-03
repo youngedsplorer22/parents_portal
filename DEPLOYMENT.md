@@ -381,7 +381,7 @@ of them on the default root `railway.json`: that file is the legacy single servi
 | Public portal: Domestic, without payment | `railway/portal-domestic-free.json` | The same, for its own portal. |
 | Public portal: International, with payment | `railway/portal-international-paid.json` | The same, for its own portal. |
 | Public portal: International, without payment | `railway/portal-international-free.json` | The same, for its own portal. |
-| (retired) Sales portal | `railway/portal-staff.json` | Removed. Sales use the four public portals above (their `/sales/login`), each scoped to its own trip. Delete the Railway service if one still exists. |
+| (retired) Sales portal | `railway/portal-staff.json` | Removed. Sales use the four public portals above (through the common login page, using their emailed code), each scoped to its own trip. Delete the Railway service if one still exists. |
 
 Variables, by service (names only; set them in the service's **Variables** tab, never in a file or the repository):
 - **API:** `NODE_ENV=production`, `DATABASE_URL` (reference the Postgres service's private URL), `ALLOW_PRODUCTION_DATABASE=true`,

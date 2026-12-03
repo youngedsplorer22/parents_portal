@@ -68,6 +68,9 @@ const fieldA11y = (id, error, hint) => ({
   "aria-describedby": error ? `${id}-error` : hint ? `${id}-hint` : undefined,
 });
 const EMPTY_REGISTRATION = { firstName: "", lastName: "", role: "", phone: "", email: "", password: "" };
+// Where Sales land after signing in through the common login page (the Sales app routes under /sales).
+const SALES_HOME = "/sales/dashboard";
+
 function RegisterForm({ onAuthenticated, join = null }) {
   const [values, setValues] = useState(EMPTY_REGISTRATION);
   const [errors, setErrors] = useState({});
@@ -345,6 +348,13 @@ function LoginForm({ onAuthenticated, notice }) {
   const request = useRef(null);
   useEffect(() => () => request.current?.abort(), []);
 
+  // A registered Sales address verified its code: the server has already set the Sales session. Open the Sales dashboard
+  // (a full page load, so it reads that session). Nothing about the role is decided here.
+  const openSalesDashboard = () => {
+    setStep("signing-in");
+    window.location.assign(SALES_HOME);
+  };
+
   // Exchanges the verified login token for a session. Success is the server's answer, nothing else.
   const signIn = async (token, forEmail) => {
     setStep("signing-in");
@@ -391,7 +401,7 @@ function LoginForm({ onAuthenticated, notice }) {
         challenge={challenge}
         purpose="login"
         onBack={() => setStep("email")}
-        onVerified={({ token }) => signIn(token, challenge.email)}
+        onVerified={({ token, salesSession }) => (salesSession ? openSalesDashboard() : signIn(token, challenge.email))}
       />
     );
   }

@@ -14,7 +14,7 @@ const PUBLIC = ["domestic-paid", "domestic-free", "international-paid", "interna
 
 // Strings that must appear in every public portal build: the Sales API base path (confirmed present as a string literal
 // in the built StaffApp chunk) and a Sales UI marker.
-const SALES_MARKERS = [/["'`]\/api\/admin["'`]/, /Sales log in/];
+const SALES_MARKERS = [/["'`]\/api\/admin["'`]/, /Sales dashboard/];
 const STAFF_CHUNK = /^StaffApp[-.]/;
 const PARENT_CHUNK = /^(App|JoinPage|JoinContinue|RetiredLink)[-.]/;
 // Never in any browser file: a staff mailbox, or an assignment that looks like a password or secret.

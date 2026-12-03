@@ -49,17 +49,26 @@ describe("only the mailbox owner can sign in", () => {
 
   it("a PARENT's verification for the same email (registration, login) can never sign a Sales account in", async () => {
     await addSales();
-    for (const purpose of ["registration", "login"]) {
-      const parentToken = await h.verifiedToken(SALES, purpose);
-      for (const body of [{ email: SALES, verificationToken: parentToken }, { email: SALES, code: parentToken }]) {
-        const res = await login(SALES, body.code ?? "123456");
-        assert.deepEqual(res.setCookie, [], purpose);
-      }
-      const asParent = await h.api.post("/api/auth/login", { email: SALES, verificationToken: parentToken });
-      assert.notEqual(asParent.status, 200, "a Sales account is not a parent account either");
-      assert.deepEqual(asParent.setCookie, [], purpose);
+    // A parent "registration" verification for a Sales address exists, and it signs nobody in, as a Sales or a parent account.
+    const parentToken = await h.verifiedToken(SALES, "registration");
+    for (const body of [{ email: SALES, verificationToken: parentToken }, { email: SALES, code: parentToken }]) {
+      const res = await login(SALES, body.code ?? "123456");
+      assert.deepEqual(res.setCookie, []);
     }
+    const asParent = await h.api.post("/api/auth/login", { email: SALES, verificationToken: parentToken });
+    assert.notEqual(asParent.status, 200, "a Sales account is not a parent account either");
+    assert.deepEqual(asParent.setCookie, []);
     assert.equal((await row(SALES)).sessions.length, 0);
+    // The common login page's parent "login" code is never issued to a Sales address: it is answered by the Sales code flow
+    // instead, so no parent verification token exists for it (see sales-common-login.test.js for the full flow).
+    h.clock.advance(31 * SEC);
+    assert.equal((await h.api.post("/api/email-otp/send", { email: SALES, purpose: "login" })).status, 200);
+    const viaGeneric = await h.api.post("/api/email-otp/verify", { email: SALES, purpose: "login", code: "000000" });
+    assert.equal(viaGeneric.body.verificationToken, undefined);
+    const asParentLogin = await h.api.post("/api/auth/login", { email: SALES, verificationToken: "not-a-real-token" });
+    assert.notEqual(asParentLogin.status, 200);
+    assert.deepEqual(asParentLogin.setCookie, []);
+    assert.equal((await row(SALES)).sessions.length, 0, "a wrong code signs nobody in");
   });
 
   it("the Sales code cannot be requested or checked through the generic email-code routes", async () => {
