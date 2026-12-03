@@ -45,7 +45,7 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   const auth = createAuthModule({ db, emailOtp: emailOtp.service, config: config.auth, sender, logger, gate: passwordGate });
   // Staff: separate identity, sessions and cookie from parents. Everything under /api/admin except
   // the login route needs a staff session; admin-only routes check the role again.
-  const staff = createStaffModule({ db, config: config.staff, emailOtp: emailOtp.service, sender, logger, gate: passwordGate });
+  const staff = createStaffModule({ db, config: config.staff, emailOtp: emailOtp.service, logger });
   const catalog = createCatalogModule({ db, config: config.staff });
   const itinerary = createItineraryModule({ db, deploymentTemplateKey: config.staff?.deploymentTemplateKey ?? null });
   const registrations = createRegistrationsModule({ db, emailOtp: emailOtp.service, sessions: auth.service, passwords: auth.service.passwords, catalog: catalog.service, cookie: config.auth });
@@ -91,7 +91,7 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   app.use(onboarding.mountPath, onboarding.router);
   app.use(enrolments.mountPath, portalIdentity, enrolments.router);
   app.use("/api/admin", portalIdentity, admin);
-  app.use("/api/join", catalog.joinRouter);
+  app.use("/api/join", portalIdentity, catalog.joinRouter);
   app.use("/api/school-logos", catalog.logoRouter);
 
   // The built frontend (production). It answers only what the API did not, and /api/* stays JSON.

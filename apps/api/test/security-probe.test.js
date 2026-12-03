@@ -177,7 +177,8 @@ describe("cross-site and malformed requests", () => {
       ["/api/email-otp/send", { email: "x@example.com", purpose: "registration" }],
       ["/api/registrations", {}],
       ["/api/auth/login", {}],
-      ["/api/admin/auth/login", { email: "admin@example.com", password: "x" }],
+      ["/api/admin/auth/otp/send", { email: "admin@example.com" }],
+      ["/api/admin/auth/otp/login", { email: "admin@example.com", code: "123456" }],
     ]) {
       const res = await h.api.post(path, body, evil);
       assert.equal(res.status, 403, `${path} -> ${res.status}`);
@@ -278,20 +279,32 @@ describe("what an attacker learns from answers", () => {
     assert.deepEqual(Object.keys(known.body ?? {}).sort(), Object.keys(unknown.body ?? {}).sort());
   });
 
-  it("staff sign-in answers the same for a wrong password and an unknown account", async () => {
-    const wrong = await h.api.post("/api/admin/auth/login", { email: "admin@example.com", password: "not-the-password-1" });
-    const unknown = await h.api.post("/api/admin/auth/login", { email: "ghost@example.com", password: "not-the-password-1" });
-    assert.equal(wrong.status, unknown.status);
-    assert.deepEqual(wrong.body, unknown.body);
-    assert.deepEqual(wrong.setCookie, []);
+  it("staff sign-in answers the same for a wrong code on a Sales account and on an unknown account", async () => {
+    await h.makeStaff({ email: "admin@example.com", role: "sales" });
+    const answers = [];
+    for (const email of ["admin@example.com", "ghost@example.com"]) {
+      h.clock.advance(31_000);
+      await h.api.post("/api/admin/auth/otp/send", { email });
+      await new Promise((r) => setTimeout(r, 60));
+      answers.push(await h.api.post("/api/admin/auth/otp/login", { email, code: "000000" }));
+    }
+    assert.equal(answers[0].status, answers[1].status);
+    assert.deepEqual(answers[0].body, answers[1].body);
+    assert.deepEqual(answers[0].setCookie, []);
   });
 
-  it("repeated wrong staff passwords lock the account, even for the right password", async () => {
+  it("repeated wrong staff codes lock the code, even for the right code", async () => {
+    await h.makeStaff({ email: "admin@example.com", role: "sales" });
+    h.clock.advance(31_000);
+    await h.api.post("/api/admin/auth/otp/send", { email: "admin@example.com" });
+    await new Promise((r) => setTimeout(r, 60));
+    const { code } = h.sender.last();
     let last;
-    for (let i = 0; i < 12; i += 1) last = await h.api.post("/api/admin/auth/login", { email: "admin@example.com", password: `wrong-password-${i}` });
+    for (let i = 0; i < 12; i += 1) last = await h.api.post("/api/admin/auth/otp/login", { email: "admin@example.com", code: "000000" });
     assert.ok([423, 429].includes(last.status), `status ${last.status}`);
-    const right = await h.api.post("/api/admin/auth/login", { email: "admin@example.com", password: "staff-passphrase-123" });
-    assert.notEqual(right.status, 200, "the right password does not get through during the lock");
+    const right = await h.api.post("/api/admin/auth/otp/login", { email: "admin@example.com", code });
+    assert.notEqual(right.status, 200, "the right code does not get through during the lock");
+    assert.deepEqual(right.setCookie, []);
   });
 
   it("broken or hostile request bodies answer 4xx, never 500, and leak no internals", async () => {
@@ -301,7 +314,7 @@ describe("what an attacker learns from answers", () => {
       assert.ok(res.status >= 400 && res.status < 500, `${path} ${raw.slice(0, 20)} -> ${res.status}`);
       assert.ok(!/node_modules|\bat \S+ \(|SELECT |INSERT /.test(text), `no internals in: ${text.slice(0, 120)}`);
     };
-    for (const path of ["/api/registrations", "/api/email-otp/send", "/api/auth/login", "/api/admin/auth/login"]) {
+    for (const path of ["/api/registrations", "/api/email-otp/send", "/api/auth/login", "/api/admin/auth/otp/send", "/api/admin/auth/otp/login"]) {
       await bad(path, "{not json");
       await bad(path, "[]");
       await bad(path, "null");

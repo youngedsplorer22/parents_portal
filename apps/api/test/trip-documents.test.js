@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
-import { startApp } from "./harness.js";
+import { startApp, submitEnrolment } from "./harness.js";
 import { startFakeDrive } from "./fake-drive.js";
 import { createTestPool, registrationFields, resetTables, slugsOf, syncSchoolDetails } from "./helpers.js";
 
@@ -269,7 +269,7 @@ describe("Drive failure handling", () => {
     const res = await upload(salesA, tripA, "itinerary", PDF);
     assert.equal(res.status, 503);
     assert.equal(res.body.error.code, "DRIVE_UPLOAD_FAILED");
-    const { rows } = await pool.query("SELECT count(*)::int AS n FROM trip_documents");
+    const { rows } = await pool.query("SELECT COALESCE(SUM(jsonb_array_length(documents)), 0)::int AS n FROM school_details");
     assert.equal(rows[0].n, 0, "no DB row on Drive failure");
   });
 
@@ -327,9 +327,17 @@ describe("portal-key-based access", () => {
     assert.equal(res.status, 201, JSON.stringify(res.body));
   });
 
-  it("wrong portal key cannot access documents", async () => {
-    const res = await salesC.as.post(
+  it("a wrong portal key is treated as no key (as everywhere else): Sales still reach only the trips assigned to them, never another trip's documents", async () => {
+    const own = await salesC.as.post(
       `/api/admin/trips/${tripC.id}/documents?type=itinerary&name=itin.pdf`,
+      PDF,
+      { raw: true, headers: { "content-type": "application/pdf", "x-portal-key": "wrong-secret" } },
+    );
+    assert.equal(own.status, 201, JSON.stringify(own.body));
+    const other = await pool.query("INSERT INTO school_details (school_name, school_key, branch_name, branch_key, trip_title, trip_key, tour_type, payment_mode, academic_year, template_key, status) SELECT 'Other School', 'other-school', 'Main', 'main', 'Other Trip', 'other-trip', 'domestic', 'none', '2027-28', 'domestic_none', 'active' RETURNING id").catch(() => null);
+    const otherId = other?.rows[0]?.id ?? "00000000-0000-4000-8000-000000000009";
+    const res = await salesC.as.post(
+      `/api/admin/trips/${otherId}/documents?type=itinerary&name=x.pdf`,
       PDF,
       { raw: true, headers: { "content-type": "application/pdf", "x-portal-key": "wrong-secret" } },
     );
@@ -394,6 +402,8 @@ describe("enrolment document download headers (parent-facing route)", () => {
     assert.equal(reg.status, 201, JSON.stringify(reg.body));
     parentCookie = h.cookieOf(reg);
     parentEnrolmentId = (await h.api.get("/api/enrolments/resume", { cookie: parentCookie })).body.enrolmentId;
+    // Documents are shown to a parent only once their own form is submitted.
+    await submitEnrolment(h, { cookie: parentCookie, enrolmentId: parentEnrolmentId });
   });
 
   it("PDF download via enrolment route: inline disposition, no-sandbox CSP, nosniff, no-store", async () => {

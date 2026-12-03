@@ -136,7 +136,7 @@ describe("account registration uses the same name and phone rules", () => {
     // A huge value never reaches validation at all: the request body itself is refused as too large.
     const huge = await h.api.post("/api/registrations", { ...registrationFields("new@example.com"), verificationToken, phone: "9".repeat(5000) });
     assert.equal(huge.status, 413);
-    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE email_normalized = 'new@example.com'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE email_normalized = 'new@example.com' AND email_verified_at IS NOT NULL")).rows[0].n, 0);
   });
 
   it("the phone error names the problem (so the form can show it under the field)", async () => {
@@ -147,7 +147,7 @@ describe("account registration uses the same name and phone rules", () => {
   it("accepts an international name and exactly 10 digits, stored exactly as entered", async () => {
     const res = await register({ firstName: "Zoë", lastName: "D’Souza", phone: " 9876543210 " });
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.equal((await pool.query("SELECT phone FROM login_details WHERE email_normalized = 'new@example.com'")).rows[0].phone, "9876543210");
+    assert.equal((await pool.query("SELECT phone FROM login_details WHERE email_normalized = 'new@example.com' AND email_verified_at IS NOT NULL")).rows[0].phone, "9876543210");
   });
 
   it("every 10-digit number the rule accepts can really register (the database's own check never refuses one)", async () => {

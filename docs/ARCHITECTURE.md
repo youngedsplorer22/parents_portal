@@ -13,7 +13,7 @@ apps/
   portal-domestic-free/      |  four public registration portals: thin apps (index.html, main.jsx, vite.config.js)
   portal-international-paid/ |  that call @pp/web-core with their own target.
   portal-international-free/ /
-  portal-staff/             Sales + Admin portal (separate deployment, never part of a public portal's build).
+  (portal-staff was retired: Sales sign in at /sales/login on the four public portals.)
   mobile/                   Expo team-leader app (unchanged; not an npm workspace, keeps its own lockfile).
 packages/
   web-core/                 The React source (was frontend/). Still builds as the combined app, so the old single service works.
@@ -41,7 +41,6 @@ same-origin check keeps working. The proxy keeps the browser's `Host`, appends t
 | `postgres` | existing | managed by Railway |
 | `api` | `railway/api.json` | existing API variables; `SERVE_FRONTEND=false`; `TRUST_PROXY_HOPS`: NOT decided; see `docs/CLIENT-IP-STAGING-VERIFICATION.md` (the earlier suggestion of 2 is withdrawn until the header chain is measured); `PUBLIC_BASE_URL_DOMESTIC_PAYMENT`, `PUBLIC_BASE_URL_DOMESTIC_NONE`, `PUBLIC_BASE_URL_INTERNATIONAL_PAYMENT`, `PUBLIC_BASE_URL_INTERNATIONAL_NONE` = the four portal hosts used in links (`PUBLIC_BASE_URL` stays as the fallback; see `DEPLOYMENT.md`). Migrations are NOT run automatically: the existing manual, confirmed `migrate:production` step (DEPLOYMENT.md) stays the single owner; `migrate.js` also takes a database advisory lock, so two runs can never overlap. |
 | `portal-<variant>` x4 | `railway/portal-*.json` | `API_URL` = the API's private address (e.g. `http://api.railway.internal:<port>`). Public values only. |
-| `portal-staff` | `railway/portal-staff.json` | same |
 | existing combined service | root `railway.json` | unchanged behaviour: builds `@pp/web-core`, API serves it |
 
 ## Data model

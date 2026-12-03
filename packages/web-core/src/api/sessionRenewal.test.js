@@ -93,14 +93,14 @@ describe("renewing an expired access token", () => {
 });
 
 describe("what is never renewed or repeated", () => {
-  it("a 401 that is not about the access token (wrong password, wrong current password) is passed straight through", async () => {
+  it("a 401 that is not about the access token (wrong password, wrong sign-in code) is passed straight through", async () => {
     const s = server(() => apiError(401, "INVALID_CREDENTIALS"));
-    await expect(postJson("/api/admin/auth/password", { currentPassword: "x" })).rejects.toMatchObject({ code: "INVALID_CREDENTIALS" });
+    await expect(postJson("/api/admin/auth/otp/login", { email: "a@b.co", code: "000000" })).rejects.toMatchObject({ code: "INVALID_CREDENTIALS" });
     expect(s.calls).toHaveLength(1);
   });
 
   it("sign-in, sign-out, renewal itself, email codes, registration and public pages are never renewed", async () => {
-    for (const url of ["/api/auth/login", "/api/auth/login/password", "/api/auth/logout", "/api/auth/refresh", "/api/auth/password-reset/confirm", "/api/admin/auth/login", "/api/admin/auth/logout", "/api/admin/auth/refresh", "/api/admin/auth/password/confirm", "/api/email-otp/verify", "/api/registrations", "/api/join/a/b/c"]) {
+    for (const url of ["/api/auth/login", "/api/auth/login/password", "/api/auth/logout", "/api/auth/refresh", "/api/auth/password-reset/confirm", "/api/admin/auth/otp/send", "/api/admin/auth/otp/login", "/api/admin/auth/logout", "/api/admin/auth/refresh", "/api/admin/auth/otp/resend", "/api/email-otp/verify", "/api/registrations", "/api/join/a/b/c"]) {
       const s = server(() => unauth());
       await expect(postJson(url, {})).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
       expect(s.calls.map((c) => c.url), url).toEqual([url]);

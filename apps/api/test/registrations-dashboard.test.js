@@ -98,9 +98,10 @@ describe("saving and resuming each registration separately", () => {
     assert.equal(enrolled.status, 201);
     assert.match(enrolled.body.enrolmentId, /^[0-9a-f-]{36}$/);
     const body = (await list(p)).body;
-    assert.deepEqual(body.enrolments.map((e) => [e.title, e.form, e.payment]), [
-      ["Shimla", null, { required: false, status: "not_required" }],
-      ["Jaipur", null, { required: true, status: "not_configured" }],
+    // Enrolling creates the (blank) draft form, so each trip shows a draft at 0%.
+    assert.deepEqual(body.enrolments.map((e) => [e.title, e.form && [e.form.status, e.form.progress, e.form.submittedAt], e.payment]), [
+      ["Shimla", ["draft", 0, null], { required: false, status: "not_required" }],
+      ["Jaipur", ["draft", 0, null], { required: true, status: "not_configured" }],
     ]);
     assert.ok(body.enrolments.every((e) => e.payment.status !== "paid"));
     assert.equal(body.legacy, null);
@@ -191,21 +192,27 @@ describe("saving and resuming each registration separately", () => {
       const res = await save(p, { tourType: "domestic", data: { fullName: "Asha", ...extra }, currentSection: null, version: null, enrolmentId: id });
       assert.equal(res.status, 400, JSON.stringify(extra));
     }
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n, 0);
+    // The enrolment row exists (created at registration) but nothing from the refused requests was stored in it.
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM onboarding_details WHERE data <> '{}'::jsonb OR status <> 'draft'")).rows[0].n, 0);
   });
 
-  it("after public registration is switched off, and the trip closed, the parent still reaches their saved registration from the list", async () => {
+  it("after public registration is switched off the parent still reaches their registration; once the trip is closed they no longer do", async () => {
     const a = await openTrip({ title: "Jaipur" });
     const p = await parent("p@example.com", a.token);
     const id = (await list(p)).body.enrolments[0].id;
     await save(p, { tourType: "domestic", data: { fullName: "Asha" }, currentSection: "personal", version: null, enrolmentId: id });
     await admin.as.post(`/api/admin/trips/${a.trip.id}/public-registration`, { enabled: false });
     assert.equal((await enrol(p, a.token)).status, 404, "the page itself no longer takes registrations");
-    await admin.as.post(`/api/admin/trips/${a.trip.id}/status`, { status: "closed" });
     assert.equal((await list(p)).body.enrolments[0].id, id);
-    const st = (await state(p, id)).body;
-    assert.equal(st.form.data.fullName, "Asha");
-    assert.equal(st.trip.title, "Jaipur");
+    assert.equal((await state(p, id)).body.form.data.fullName, "Asha");
+    await admin.as.post(`/api/admin/trips/${a.trip.id}/status`, { status: "closed" });
+    assert.deepEqual((await list(p)).body.enrolments, [], "a closed trip is not listed");
+    const closed = await state(p, id);
+    assert.equal(closed.status, 403);
+    assert.equal(closed.body.error.code, "TRIP_CLOSED");
+    assert.doesNotMatch(JSON.stringify(closed.body), /Asha|Jaipur/);
+    const { rows } = await pool.query("SELECT data->>'fullName' AS n FROM onboarding_details WHERE id = $1", [id]);
+    assert.equal(rows[0].n, "Asha", "the record is kept for history");
   });
 
   it("a form from before trips is reached explicitly as 'legacy' and listed separately", async () => {

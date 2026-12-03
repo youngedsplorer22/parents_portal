@@ -175,13 +175,13 @@ describe("itinerary items", () => {
     assert.equal((await salesA.as.patch(`/api/admin/trips/${tripA.id}/itinerary/not-a-uuid`, { title: "x" })).status, 404);
   });
 
-  it("there is no way to delete an item through the API, for Sales or for an admin", async () => {
+  it("an item can be deleted only by Sales assigned to that trip (or an admin); everyone else is refused and nothing is removed", async () => {
     const it1 = (await add(salesA, tripA)).body.item;
-    for (const who of [salesA, admin]) {
-      const res = await who.as.del(`/api/admin/trips/${tripA.id}/itinerary/${it1.id}`);
-      assert.ok([403, 404, 405].includes(res.status), `delete -> ${res.status}`);
-    }
+    const stranger = await h.staffUser({ email: "sales-stranger@example.com", role: "sales", name: "Stranger" });
+    assert.equal((await stranger.as.del(`/api/admin/trips/${tripA.id}/itinerary/${it1.id}`)).status, 403);
     assert.equal(await count("trip_itinerary_items"), 1);
+    assert.equal((await salesA.as.del(`/api/admin/trips/${tripA.id}/itinerary/${it1.id}`)).status, 204);
+    assert.equal(await count("trip_itinerary_items"), 0);
   });
 
   it("a closed trip keeps its itinerary and it is still readable", async () => {
@@ -243,7 +243,13 @@ describe("portal bindings: a template accepts new registrations only for the tri
   const join = (trip) => { const w = slugsOf(trip); return h.api.get(`/api/join/${w.school}/${w.branch}/${w.trip}`); };
   const register = async (email, trip) => {
     const verificationToken = await h.verifiedToken(email, "registration");
-    return h.api.post("/api/registrations", { ...registrationFields(email), verificationToken, publicTrip: slugsOf(trip) });
+    return h.api.post("/api/registrations", { ...registrationFields(email), verificationToken, publicTrip: slugsOf(trip) }, { headers: { "x-portal-key": PORTAL_KEY } });
+  };
+  // As in production: bindings are required, and a registration is accepted only from the portal that owns the trip's template.
+  const strict = async () => {
+    await h.close();
+    h = await startApp({ db: pool, staff: { requireBinding: true }, portalSecrets: { domestic_none: PORTAL_KEY } });
+    admin = await h.staffUser({ email: "admin-bind@example.com", role: "admin" });
   };
   let second;
   beforeEach(async () => {
@@ -256,6 +262,7 @@ describe("portal bindings: a template accepts new registrations only for the tri
   });
 
   it("with a binding, only the bound trip takes registrations; an older open trip of the same template is closed to them", async () => {
+    await strict();
     await publish(tripA);
     await publish(second);
     assert.equal((await bind("domestic_none", second)).status, 200);
@@ -279,6 +286,7 @@ describe("portal bindings: a template accepts new registrations only for the tri
   });
 
   it("a visitor's request cannot pick another trip: words of an unbound trip of the template are refused, not redirected", async () => {
+    await strict();
     await publish(tripA);
     await publish(second);
     await bind("domestic_none", second);
@@ -287,17 +295,21 @@ describe("portal bindings: a template accepts new registrations only for the tri
     assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL AND email_normalized = 'sneaky@example.com'")).rows[0].n, 0);
   });
 
-  it("an already registered parent keeps their record after the template moves to another school's trip", async () => {
+  it("when the template moves to another school's trip, an already registered parent's record is kept but they lose all access to it", async () => {
     await publish(tripA);
     await bind("domestic_none", tripA);
     const reg = await register("keeper@example.com", tripA);
     assert.equal(reg.status, 201);
     const cookie = h.cookieOf(reg);
+    const before = await h.api.get("/api/enrolments", { cookie });
+    assert.match(JSON.stringify(before.body), /Jaipur 2027/, "while the trip is the bound one the parent sees it");
     await bind("domestic_none", second);
     const mine = await h.api.get("/api/enrolments", { cookie });
     assert.equal(mine.status, 200, JSON.stringify(mine.body));
-    assert.match(JSON.stringify(mine.body), /Jaipur 2027/);
-    assert.doesNotMatch(JSON.stringify(mine.body), /Udaipur/);
+    assert.deepEqual(mine.body.enrolments, [], "the closed trip is no longer listed");
+    assert.doesNotMatch(JSON.stringify(mine.body), /Jaipur|Udaipur/);
+    const { rows } = await pool.query("SELECT count(*)::int AS n FROM onboarding_details od JOIN login_details ld ON ld.id = od.login_id WHERE ld.email_normalized = 'keeper@example.com'");
+    assert.equal(rows[0].n, 1, "the registration record is kept for history");
   });
 
   it("validation: the trip must be of that template, and not archived; only a known template key; only an admin; trips can't be bound twice", async () => {
@@ -312,16 +324,16 @@ describe("portal bindings: a template accepts new registrations only for the tri
     assert.deepEqual(list, []);
   });
 
-  it("the public page shows 'not open' for a trip that is not the bound one, but only while its page is on", async () => {
+  it("the public page of a trip that is not the bound one is the generic 404 (closed trips too); only the bound trip is shown", async () => {
+    await strict();
     await publish(tripA);
     await publish(second);
     await bind("domestic_none", second);
-    await admin.as.post(`/api/admin/trips/${tripA.id}/public-registration`, { enabled: true });
-    const old = await join(tripA);
-    assert.equal(old.status, 200);
-    assert.equal(old.body.registrationOpen, false);
-    assert.equal((await join(second)).body.registrationOpen, true);
+    const asPortal = (trip) => { const w = slugsOf(trip); return h.api.get(`/api/join/${w.school}/${w.branch}/${w.trip}`, { headers: { "x-portal-key": PORTAL_KEY } }); };
+    assert.equal((await asPortal(tripA)).status, 404);
+    assert.equal((await asPortal(second)).body.registrationOpen, true);
   });
+
 });
 
 describe("PORTAL_BINDING_REQUIRED: production can refuse any template that has no binding yet", () => {
@@ -332,12 +344,14 @@ describe("PORTAL_BINDING_REQUIRED: production can refuse any template that has n
     await admin.as.post(`/api/admin/trips/${tripA.id}/status`, { status: "active" });
     await admin.as.post(`/api/admin/trips/${tripA.id}/public-registration`, { enabled: true });
     const w = slugsOf(tripA);
-    assert.equal((await h.api.get(`/api/join/${w.school}/${w.branch}/${w.trip}`)).body.registrationOpen, false);
+    const keyed = { headers: { "x-portal-key": PORTAL_KEY } };
+    assert.equal((await h.api.get(`/api/join/${w.school}/${w.branch}/${w.trip}`, keyed)).status, 404, "unbound: the generic 404");
     const verificationToken = await h.verifiedToken("req@example.com", "registration");
     const res = await h.api.post("/api/registrations", { ...registrationFields("req@example.com"), verificationToken, publicTrip: w });
     assert.equal(res.status, 409);
     await admin.as.put("/api/admin/portal-deployments/domestic_none", { tripId: tripA.id });
-    assert.equal((await h.api.get(`/api/join/${w.school}/${w.branch}/${w.trip}`)).body.registrationOpen, true);
+    assert.equal((await h.api.get(`/api/join/${w.school}/${w.branch}/${w.trip}`, keyed)).body.registrationOpen, true);
+    assert.equal((await h.api.get(`/api/join/${w.school}/${w.branch}/${w.trip}`)).status, 404, "no portal key: nothing is shown");
     const noKey = await h.api.post("/api/registrations", { ...registrationFields("req3@example.com"), verificationToken: await h.verifiedToken("req3@example.com", "registration"), publicTrip: w });
     assert.equal(noKey.status, 409, "bound, but a request with no portal key is not from a portal");
     const ok = await h.api.post("/api/registrations", { ...registrationFields("req2@example.com"), verificationToken: await h.verifiedToken("req2@example.com", "registration"), publicTrip: w }, { headers: { "x-portal-key": PORTAL_KEY } });

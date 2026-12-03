@@ -86,10 +86,11 @@ const envSchema = z.object({
   // a sign-in (never extended); the access token is short; the inactivity limit is how long a sign-in survives unused.
   SESSION_TTL_SECONDS: int(604800, 300, 2592000),
   STAFF_SESSION_TTL_SECONDS: int(28800, 300, 604800),
-  // Optional: when unset, the default is used, capped so it fits inside the limit above it.
-  PARENT_ACCESS_TOKEN_TTL_SECONDS: optionalInt(60, 3600),
+  // Optional: when unset, the default is used, capped so it fits inside the limit above it. An access token never lives longer
+  // than 15 minutes (900 seconds): that is the security requirement, so a larger value is refused at start-up.
+  PARENT_ACCESS_TOKEN_TTL_SECONDS: optionalInt(60, 900),
   PARENT_SESSION_IDLE_TIMEOUT_SECONDS: optionalInt(300, 2592000),
-  STAFF_ACCESS_TOKEN_TTL_SECONDS: optionalInt(60, 3600),
+  STAFF_ACCESS_TOKEN_TTL_SECONDS: optionalInt(60, 900),
   STAFF_SESSION_IDLE_TIMEOUT_SECONDS: optionalInt(300, 604800),
   // A refresh token presented again within this many seconds of being used is treated as two tabs racing (answered
   // "already renewed", nothing issued); later than that it is a replay and ends the sign-in.

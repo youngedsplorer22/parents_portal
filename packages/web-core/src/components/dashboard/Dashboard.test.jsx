@@ -46,6 +46,26 @@ const navItem = (name) => within(nav()).getByRole("link", { name });
 const main = () => document.querySelector(".dashboard-main");
 const pdfButton = () => screen.getByRole("button", { name: /Download PDF/ });
 
+describe("Payment Status is shown only for a paid trip", () => {
+  it("a paid trip lists all five sections, Payment Status included", async () => {
+    open(submitted());
+    await screen.findByRole("navigation", { name: "Dashboard sections" });
+    expect(within(nav()).getAllByRole("link").map((a) => a.textContent)).toEqual(SECTIONS);
+  });
+
+  it("a free trip lists four sections and never Payment Status, even when its address asks for it", async () => {
+    window.location.hash = "#payment-status";
+    const be = submitted();
+    be.state.trip = { ...TRIP, paymentMode: "free" };
+    open(be);
+    await screen.findByRole("navigation", { name: "Dashboard sections" });
+    expect(within(nav()).getAllByRole("link").map((a) => a.textContent)).toEqual(SECTIONS.filter((n) => n !== "Payment Status"));
+    expect(screen.queryByText(/Payment information/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Personal Details" })).toBeInTheDocument();
+    window.location.hash = "";
+  });
+});
+
 describe("after submitting: the dashboard, with no automatic download", () => {
   it("submitting lands on the Parent Dashboard (loaded from the server), requests no PDF and downloads nothing", async () => {
     const be = createFakeBackend({ signedIn: true, user: { email: "parent@example.com", firstName: "Rishi", lastName: "Rao", role: "Student" } });

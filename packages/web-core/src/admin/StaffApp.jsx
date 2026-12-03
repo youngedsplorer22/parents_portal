@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { Briefcase, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, LogOut } from "lucide-react";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Briefcase, LayoutDashboard, ListChecks, LoaderCircle, LogOut } from "lucide-react";
 import { adminErrorMessage, getStaffSession, staffLogout } from "./adminApi.js";
-import ChangePasswordPage from "./ChangePasswordPage.jsx";
 import SalesLogin from "./SalesLogin.jsx";
 import ItineraryListPage from "./ItineraryListPage.jsx";
 import ItineraryPage from "./ItineraryPage.jsx";
 import DashboardPage from "./DashboardPage.jsx";
 import ManageTripPage from "./ManageTripPage.jsx";
-import StaffAuthLayout from "./StaffAuthLayout.jsx";
-import StaffPasswordFlow from "./StaffPasswordFlow.jsx";
 import { PORTALS, StaffContext, homeOf, useStaff } from "./staffContext.js";
 
 /**
@@ -46,11 +43,6 @@ export default function StaffApp({ portal = "sales" }) {
             : <SalesLogin portal={portal} notice={session.notice ?? session.error} onSignedIn={(staff) => setSession({ status: "in", staff })} />
         }
       />
-      {/* First-time setup / forgot password: its own address, so Back returns to the login and a refresh restarts. */}
-      <Route
-        path="login/setup"
-        element={session.status === "in" ? <Navigate to={homeOf()} replace /> : session.status === "loading" ? loading : <StaffSetupPage base={info.base} />}
-      />
       <Route
         path="*"
         element={
@@ -66,15 +58,6 @@ export default function StaffApp({ portal = "sales" }) {
         }
       />
     </Routes>
-  );
-}
-
-function StaffSetupPage({ base }) {
-  const navigate = useNavigate();
-  return (
-    <StaffAuthLayout>
-      <StaffPasswordFlow onBackToLogin={(address) => navigate(`${base}/login`, { state: address ? { email: address } : undefined })} />
-    </StaffAuthLayout>
   );
 }
 
@@ -99,7 +82,6 @@ function SectionLink({ to, also = [], icon: Icon, children }) {
 
 function Shell({ onSignedOut }) {
   const { staff, portal, base } = useStaff();
-  const { pathname } = useLocation();
   const [busy, setBusy] = useState(false);
   const info = PORTALS[portal];
 
@@ -133,9 +115,6 @@ function Shell({ onSignedOut }) {
               <span className="admin-name" title={staff.name || staff.email}>{staff.name || staff.email}</span>
               <em className={`admin-role admin-role-${staff.role}`}>{staff.role}</em>
             </div>
-            <Link to={`${base}/password`} className="admin-account-link" aria-current={pathname === `${base}/password` ? "page" : undefined}>
-              <KeyRound size={15} aria-hidden="true" /> Change password
-            </Link>
             <button type="button" className="admin-button" onClick={logOut} disabled={busy}>
               <LogOut size={16} aria-hidden="true" /> Log out
             </button>
@@ -149,7 +128,6 @@ function Shell({ onSignedOut }) {
           <Route path="itineraries" element={<ItineraryListPage />} />
           <Route path="itineraries/:tripId" element={<ItineraryPage />} />
           <Route path="manage" element={<ManageTripPage />} />
-          <Route path="password" element={<ChangePasswordPage />} />
           <Route path="*" element={<NotFound base={base} />} />
         </Routes>
       </main>

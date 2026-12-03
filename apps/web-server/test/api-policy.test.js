@@ -47,15 +47,12 @@ const PUBLIC = [
   ["GET", `/api/enrolments/${UUID}/documents/${UUID2}`],
 ];
 const STAFF = [
-  ["POST", "/api/admin/auth/login"],
+  ["POST", "/api/admin/auth/otp/login"],
   ["GET", "/api/admin/auth/session"],
   ["POST", "/api/admin/auth/refresh"],
   ["POST", "/api/admin/auth/logout"],
-  ["POST", "/api/admin/auth/password/request"],
-  ["POST", "/api/admin/auth/password/resend"],
-  ["POST", "/api/admin/auth/password/verify"],
-  ["POST", "/api/admin/auth/password/confirm"],
-  ["POST", "/api/admin/auth/password"],
+  ["POST", "/api/admin/auth/otp/send"],
+  ["POST", "/api/admin/auth/otp/resend"],
   ["GET", "/api/admin/itinerary/trips"],
   ["GET", `/api/admin/trips/${UUID}/itinerary`],
   ["POST", `/api/admin/trips/${UUID}/itinerary`],
@@ -128,6 +125,16 @@ describe("blocked on every portal", () => {
     }
   });
 
+  it("the retired Sales password routes are not forwarded by any portal, whatever the method", () => {
+    for (const role of ["public", "staff"]) {
+      for (const m of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+        for (const path of ["/api/admin/auth/login", "/api/admin/auth/password", "/api/admin/auth/password/request", "/api/admin/auth/password/resend", "/api/admin/auth/password/verify", "/api/admin/auth/password/confirm"]) {
+          assert.equal(ok(role, m, path).ok, false, `${role}: ${m} ${path}`);
+        }
+      }
+    }
+  });
+
   it("the Sales portal forwards no parent route, and public portals block wrong methods and developer-only admin paths, whatever the method", () => {
     for (const m of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
       // Developer-only admin paths not in either allowlist (live-location is a developer route, not a Sales route).
@@ -139,9 +146,9 @@ describe("blocked on every portal", () => {
       assert.equal(ok("staff", m, "/api/live-location/start").ok, false);
     }
     // Wrong methods on paths the public policy allows.
-    assert.equal(ok("public", "GET",    "/api/admin/auth/login").ok, false);
-    assert.equal(ok("public", "PUT",    "/api/admin/auth/login").ok, false);
-    assert.equal(ok("public", "DELETE", "/api/admin/auth/login").ok, false);
+    assert.equal(ok("public", "GET",    "/api/admin/auth/otp/login").ok, false);
+    assert.equal(ok("public", "PUT",    "/api/admin/auth/otp/login").ok, false);
+    assert.equal(ok("public", "DELETE", "/api/admin/auth/otp/login").ok, false);
     assert.equal(ok("public", "POST",   "/api/admin/auth/session").ok, false);
     assert.equal(ok("public", "POST",   "/api/admin/itinerary/trips").ok, false);
     assert.equal(ok("public", "PATCH",  "/api/admin/itinerary/trips").ok, false);
@@ -353,7 +360,7 @@ describe("query strings: only the named parameters, strictly", () => {
     assert.equal(ok("staff", "GET", "/api/admin/auth/session?x=1").ok, false);
     assert.equal(ok("public", "GET", "/api/admin/itinerary/trips?x=1").ok, false);
     assert.equal(ok("public", "GET", "/api/admin/auth/session?x=1").ok, false);
-    assert.equal(ok("public", "POST", "/api/admin/auth/login?x=1").ok, false);
+    assert.equal(ok("public", "POST", "/api/admin/auth/otp/login?x=1").ok, false);
   });
 
   it("forwards the validated query exactly as received", () => {
@@ -387,9 +394,9 @@ describe("Sales routes are forwarded by both portals; unrelated admin paths rema
 
   it("wrong methods on Sales paths are blocked on both portals", () => {
     for (const role of ["public", "staff"]) {
-      assert.equal(ok(role, "GET",    "/api/admin/auth/login").ok, false, `${role}: GET /api/admin/auth/login`);
-      assert.equal(ok(role, "PUT",    "/api/admin/auth/login").ok, false, `${role}: PUT`);
-      assert.equal(ok(role, "DELETE", "/api/admin/auth/login").ok, false, `${role}: DELETE`);
+      assert.equal(ok(role, "GET",    "/api/admin/auth/otp/login").ok, false, `${role}: GET /api/admin/auth/otp/login`);
+      assert.equal(ok(role, "PUT",    "/api/admin/auth/otp/login").ok, false, `${role}: PUT`);
+      assert.equal(ok(role, "DELETE", "/api/admin/auth/otp/login").ok, false, `${role}: DELETE`);
       assert.equal(ok(role, "POST",   "/api/admin/auth/session").ok, false, `${role}: POST /api/admin/auth/session`);
       assert.equal(ok(role, "POST",   "/api/admin/itinerary/trips").ok, false, `${role}: POST /api/admin/itinerary/trips`);
       assert.equal(ok(role, "PATCH",  "/api/admin/itinerary/trips").ok, false, `${role}: PATCH`);

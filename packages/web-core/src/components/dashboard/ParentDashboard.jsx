@@ -5,7 +5,7 @@ import ItinerarySection from "./ItinerarySection.jsx";
 import PersonalDetailsSection from "./PersonalDetailsSection.jsx";
 import PlaceholderSection from "./PlaceholderSection.jsx";
 import TransportSection from "./TransportSection.jsx";
-import { DASHBOARD_SECTIONS, sectionFromHash } from "./sections.js";
+import { sectionFromHash, visibleSections } from "./sections.js";
 
 /**
  * The parent's page once the registration is submitted: a sidebar of sections and the chosen section beside it (on a
@@ -14,8 +14,12 @@ import { DASHBOARD_SECTIONS, sectionFromHash } from "./sections.js";
  * everything shown here; nothing on this page changes the registration.
  */
 export default function ParentDashboard({ data, pdfPollMs, pdfMaxPolls, onSessionEnded }) {
-  const [active, setActive] = useState(() => sectionFromHash(window.location.hash));
+  // Payment Status exists only for a paid trip: a Free portal's parents never see the section (the server's word on the trip).
+  const sections = visibleSections(data?.trip);
+  const [active, setActive] = useState(() => sectionFromHash(window.location.hash, sections));
   const [open, setOpen] = useState(false);
+  const sectionsRef = useRef(sections);
+  sectionsRef.current = sections;
   const headingRef = useRef(null);
   const menuRef = useRef(null);
   const activeLinkRef = useRef(null);
@@ -23,7 +27,7 @@ export default function ParentDashboard({ data, pdfPollMs, pdfMaxPolls, onSessio
 
   // Follow the address (Back, Forward, a typed or pasted link).
   useEffect(() => {
-    const onHash = () => setActive(sectionFromHash(window.location.hash));
+    const onHash = () => setActive(sectionFromHash(window.location.hash, sectionsRef.current));
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -60,7 +64,7 @@ export default function ParentDashboard({ data, pdfPollMs, pdfMaxPolls, onSessio
     setOpen(false);
   }
 
-  const section = DASHBOARD_SECTIONS.find((s) => s.id === active) ?? DASHBOARD_SECTIONS[0];
+  const section = sections.find((s) => s.id === active) ?? sections[0];
   const { form, definitions, trip, declaration, account, pdf, enrolmentId } = data;
 
   return (
@@ -82,7 +86,7 @@ export default function ParentDashboard({ data, pdfPollMs, pdfMaxPolls, onSessio
       <aside id="dashboard-sidebar" className={`dashboard-sidebar ${open ? "is-open" : ""}`}>
         <nav className="dashboard-nav" aria-label="Dashboard sections">
           <ul>
-            {DASHBOARD_SECTIONS.map(({ id, label, icon: Icon }) => (
+            {sections.map(({ id, label, icon: Icon }) => (
               <li key={id}>
                 <a
                   href={`#${id}`}

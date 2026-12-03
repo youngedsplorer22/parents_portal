@@ -11,6 +11,7 @@ import {
   pdfFailedError,
   pdfNotReadyError,
   tourFixedByTripError,
+  tripClosedError,
   tourLockedError,
   versionConflictError,
 } from "./errors.js";
@@ -49,6 +50,9 @@ export const referenceOf = (formId) => `YE-${formId.replace(/-/g, "").slice(0, 8
 // queue (beyond it, "busy, retry shortly"), and a small cache, because a submitted registration never changes.
 const PDF_CACHE_SIZE = 50;
 const PDF_CACHE_MS = 10 * 60 * 1000;
+
+// How a stored role key is shown to the parent and printed on the PDF.
+const ROLE_LABELS = { student: "Student", teacher: "Teacher", team_leader: "Team Leader" };
 
 export function createOnboardingService({
   db,
@@ -92,15 +96,23 @@ export function createOnboardingService({
    *   - nothing: their newest enrolment, as before (older clients).
    * Returns { enrolment_id, ...trip fields } or null; trip fields are absent when there is no trip.
    */
+  // A trip that is not active (closed, archived) gives its parents no access at all: not the form, not the PDF, not a save or
+  // a submit. Only the background PDF storage (modelForForm) reads a closed trip's record, because it has no parent session.
+  // Forms with no trip (legacy) have no trip_status and are unaffected.
+  function openTrip(ctx) {
+    if (ctx?.trip_status && ctx.trip_status !== "active") throw tripClosedError();
+    return ctx;
+  }
+
   async function contextFor(q, auth, enrolmentId) {
-    if (enrolmentId === undefined || enrolmentId === null) return repo.findContext(q, auth.registrationId);
+    if (enrolmentId === undefined || enrolmentId === null) return openTrip(await repo.findContext(q, auth.registrationId));
     if (enrolmentId === LEGACY) {
       const legacy = await repo.findLegacyContext(q, auth.registrationId);
       return legacy.legacyWithoutTrip ? null : legacy;
     }
     const found = await repo.findEnrolmentContext(q, auth.registrationId, enrolmentId);
     if (!found) throw registrationNotFoundError();
-    return found;
+    return openTrip(found);
   }
   const tripView = (t) =>
     t && t.title
@@ -120,7 +132,7 @@ export function createOnboardingService({
 
   async function accountView(registrationId) {
     const a = await repo.findAccount(db, registrationId);
-    return { name: `${a.first_name} ${a.last_name}`, role: a.role, email: a.email_normalized, phone: a.phone };
+    return { name: `${a.first_name} ${a.last_name}`, role: ROLE_LABELS[a.role] ?? a.role, email: a.email_normalized, phone: a.phone };
   }
   /**
    * Where the PDF stands. A copy that is "pending" (never attempted, in progress, or stored in another account) is
@@ -188,8 +200,11 @@ export function createOnboardingService({
       }
       if (row.status === "submitted") throw formSubmittedError();
       if (row.tour_type !== tourType) throw tourLockedError();
-      // version: null means "start fresh"; allowed when initializing a pre-created trip enrolment row.
-      if (version !== null && version !== row.version) throw versionConflictError(row.version);
+      // version: null means "first save", and is accepted only while the pre-created trip enrolment row is still untouched
+      // (version 1, no answers, no section). Once anything was saved, a save must name the version it last saw, so a stale or
+      // second tab can never overwrite newer answers.
+      const untouched = row.version === 1 && row.current_section == null && Object.keys(row.data ?? {}).length === 0;
+      if (version === null ? !untouched : version !== row.version) throw versionConflictError(row.version);
       return toForm(await repo.updateDraft(client, row.id, next));
     });
   }
@@ -279,7 +294,7 @@ export function createOnboardingService({
       schoolLogo: logo ? { contentType: logo.content_type, data: logo.data } : null,
       trip: trip?.title ? { title: trip.title, destination: trip.destination, academicYear: trip.academic_year, tourType: trip.tour_type } : null,
       tourType: row.tour_type,
-      account: { name: `${account.first_name} ${account.last_name}`, role: account.role, email: account.email_normalized, phone: account.phone },
+      account: { name: `${account.first_name} ${account.last_name}`, role: ROLE_LABELS[account.role] ?? account.role, email: account.email_normalized, phone: account.phone },
       sections: answerSections(getDefinition(row.tour_type, row.participant_role), row.data, submittedOn.slice(0, 10)),
       declaration,
     };

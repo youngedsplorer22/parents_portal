@@ -7,7 +7,6 @@ const pool = createTestPool();
 let h;
 let admin;
 const SALES = "priya.sales@example.com";
-const PW = "sales-own-password-1";
 
 beforeEach(async () => {
   await resetTables(pool);
@@ -17,23 +16,20 @@ beforeEach(async () => {
 afterEach(() => h.close());
 after(() => pool.end());
 
-/** The real path a new salesperson takes: added by an admin (pending), sets a password by emailed code, signs in. */
+/** The real path a new salesperson takes: added by the developer command (the allowlist), then signs in with an emailed code. */
 async function newSalesperson(email = SALES) {
   const added = await admin.as.post("/api/admin/staff", { email, name: "Priya Sales" });
   assert.equal(added.status, 201);
-  assert.equal(added.body.staff.status, "pending");
-  assert.equal((await h.staffSignIn(email, PW)).res.status, 401, "a pending account cannot sign in");
-  const set = await h.staffSetPassword(email, PW);
-  assert.equal(set.status, 200);
-  assert.equal(set.body.firstTime, true);
-  const signedIn = await h.staffSignIn(email, PW);
+  assert.equal(added.body.staff.status, "active");
+  assert.equal((await h.staffSignIn("not-on-the-list@example.com")).res.status, 400, "an address that was not added cannot sign in");
+  const signedIn = await h.staffSignIn(email);
   assert.equal(signedIn.res.status, 200);
   assert.equal(signedIn.res.body.staff.role, "sales");
   return signedIn;
 }
 
 describe("Staff workflow, end to end over HTTP (a new salesperson signs in; schools and trips are the admin's)", () => {
-  it("a new salesperson sets up their password by email code, signs in, and the role comes from the database", async () => {
+  it("a new salesperson signs in with an emailed code, and the role comes from the database", async () => {
     const sales = await newSalesperson();
     const session = await sales.as.get("/api/admin/auth/session");
     assert.deepEqual(session.body.staff, { email: SALES, name: "Priya Sales", role: "sales" });

@@ -125,7 +125,7 @@ describe("one school, several tours", () => {
     assert.equal((await salesA.as.post(`/api/admin/trips/${a.id}/status`, { status: "closed" })).status, 200);
     assert.equal((await salesA.as.get(`/api/admin/trips/${a.id}`)).body.trip.status, "closed");
     assert.equal((await salesA.as.get(`/api/admin/trips/${b.id}`)).body.trip.status, "active");
-    assert.equal((await h.api.get("/api/join/delhi-public-school/main/kerala-2027")).body.registrationOpen, false);
+    assert.equal((await h.api.get("/api/join/delhi-public-school/main/kerala-2027")).status, 404, "a closed tour's page is the generic 404");
     assert.equal((await h.api.get("/api/join/delhi-public-school/main/kerala-2028")).body.registrationOpen, true);
   });
 });
@@ -155,12 +155,13 @@ describe("who may create tours", () => {
 
   it("a salesperson cannot create a school or a tour at all (404, nothing created)", async () => {
     const theirs = await school(admin, "Theirs");
+    const schoolsBefore = (await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int n FROM school_details")).rows[0].n;
     assert.equal((await salesB.as.post("/api/admin/schools", { name: "Sneaky School" })).status, 404);
     const res = await tour(salesB, theirs.id, { title: "Sneaky", tourType: "domestic", paymentMode: "none" });
     assert.equal(res.status, 404);
     assert.equal((await salesB.as.get("/api/admin/trips")).status, 404);
     assert.equal((await admin.as.get(`/api/admin/trips?schoolId=${theirs.id}`)).body.trips.length, 0);
-    assert.equal((await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int n FROM school_details")).rows[0].n, 1);
+    assert.equal((await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int n FROM school_details")).rows[0].n, schoolsBefore, "nothing was created");
   });
 
   it("an admin may create a tour for any school", async () => {
@@ -228,9 +229,10 @@ describe("tampering and validation", () => {
     assert.equal((await salesA.as.get(`/api/admin/trips/${t.id}`)).body.trip.publicUrl, t.publicUrl);
   });
 
-  it("an archived school takes no new tours", async () => {
-    assert.equal((await admin.as.patch(`/api/admin/schools/${s.id}`, { status: "archived" })).status, 200);
-    assert.equal((await tour(salesA, s.id, ok)).status, 409);
+  it("a school cannot be archived (schools are derived from their trips; a trip is archived instead), and it keeps taking tours", async () => {
+    assert.equal((await tour(salesA, s.id, ok)).status, 201); // a school exists in the database only through its trips
+    assert.equal((await admin.as.patch(`/api/admin/schools/${s.id}`, { status: "archived" })).status, 400);
+    assert.equal((await tour(salesA, s.id, ok)).status, 201);
   });
 });
 
@@ -252,8 +254,9 @@ describe("duplicate submissions", () => {
       salesA.as.post("/api/admin/schools", { name: "Sunrise Academy", branch: "Kolkata Branch" }),
     ]);
     assert.deepEqual(res.map((r) => r.status).sort(), [201, 409]);
-    assert.equal((await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int AS n FROM school_details")).rows[0].n, 1);
     assert.equal(res.find((r) => r.status === 409).body.error.code, "SCHOOL_EXISTS");
+    // A school is only a name until its first tour is created (nothing is stored for it before that).
+    assert.equal((await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int AS n FROM school_details")).rows[0].n, 0);
   });
 });
 

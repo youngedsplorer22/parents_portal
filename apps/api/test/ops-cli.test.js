@@ -144,14 +144,14 @@ describe("the Sales allowlist and assignments, end to end", () => {
   });
   afterEach(() => h.close());
 
-  it("only an allowlisted exact email can set a password and sign in; others cannot", async () => {
+  it("only an allowlisted exact email can sign in with an emailed code; others cannot", async () => {
     await run("sales:allow", "--email", "Priya.Sales@Company.example", "--name", "Priya Sales");
-    assert.equal((await h.staffSetPassword("priya.sales@company.example", "a-strong-pass-123")).status, 200);
-    const priya = await h.staffSignIn("priya.sales@company.example", "a-strong-pass-123");
+    const priya = await h.staffSignIn("priya.sales@company.example");
     assert.equal(priya.res.status, 200);
     assert.equal((await priya.as.get("/api/admin/itinerary/trips")).body.trips.length, 0, "no trip until one is deployed for this portal");
-    const other = await h.api.post("/api/admin/auth/login", { email: "someone.else@company.example", password: "a-strong-pass-123" });
-    assert.equal(other.status, 401);
+    const other = await h.staffSignIn("someone.else@company.example");
+    assert.equal(other.res.status, 400, "no code was sent to an address that is not on the list");
+    assert.deepEqual(other.res.setCookie, []);
     await rejects("sales:allow", "--email", "priya.sales@company.example", "--name", "Again");
     await rejects("sales:allow", "--email", "not-an-email", "--name", "X");
     assert.match(await run("sales:list"), /priya\.sales@company\.example\s+active\s+Priya Sales/);
@@ -160,10 +160,9 @@ describe("the Sales allowlist and assignments, end to end", () => {
   it("only explicitly assigned Sales users see a trip; portal:bind + sales:assign together grant access", async () => {
     for (const [e, n] of [["a@company.example", "A"], ["b@company.example", "B"]]) {
       await run("sales:allow", "--email", e, "--name", n);
-      await h.staffSetPassword(e, "a-strong-pass-123");
     }
-    const a = await h.staffSignIn("a@company.example", "a-strong-pass-123");
-    const b = await h.staffSignIn("b@company.example", "a-strong-pass-123");
+    const a = await h.staffSignIn("a@company.example");
+    const b = await h.staffSignIn("b@company.example");
 
     // Before portal:bind, no Sales user sees any trip
     assert.equal((await a.as.get("/api/admin/itinerary/trips")).body.trips.length, 0);
@@ -197,11 +196,13 @@ describe("the Sales allowlist and assignments, end to end", () => {
 
   it("disabling a Sales user immediately revokes sessions; re-enabling allows sign-in again", async () => {
     await run("sales:allow", "--email", "c@company.example", "--name", "C");
-    await h.staffSetPassword("c@company.example", "a-strong-pass-123");
+    const before = await h.staffSignIn("c@company.example");
+    assert.equal(before.res.status, 200);
     await run("sales:disable", "c@company.example");
-    assert.equal((await h.staffSignIn("c@company.example", "a-strong-pass-123")).res.status, 401);
+    assert.equal((await before.as.get("/api/admin/itinerary/trips")).status, 401, "the session ended at once");
+    assert.equal((await h.staffSignIn("c@company.example")).res.status, 400, "no code is sent to a disabled account");
     await run("sales:enable", "c@company.example");
-    assert.equal((await h.staffSignIn("c@company.example", "a-strong-pass-123")).res.status, 200);
+    assert.equal((await h.staffSignIn("c@company.example")).res.status, 200);
   });
 });
 

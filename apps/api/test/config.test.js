@@ -109,6 +109,11 @@ describe("loadConfig", () => {
       assert.deepEqual([p.auth.accessTtlSeconds, p.auth.idleTimeoutSeconds, p.auth.sessionTtlSeconds], [900, 900, 3600]);
     });
 
+    it("accepts an access token of exactly 900 seconds (15 minutes) and refuses anything longer", () => {
+      const c = loadConfig({ ...valid, PARENT_ACCESS_TOKEN_TTL_SECONDS: "900", STAFF_ACCESS_TOKEN_TTL_SECONDS: "900" });
+      assert.deepEqual([c.auth.accessTtlSeconds, c.staff.accessTtlSeconds], [900, 900]);
+    });
+
     it("refuses limits that don't nest (access <= inactivity <= absolute) or are out of range", () => {
       for (const bad of [
         { PARENT_ACCESS_TOKEN_TTL_SECONDS: "3600", PARENT_SESSION_IDLE_TIMEOUT_SECONDS: "1800" },
@@ -116,6 +121,9 @@ describe("loadConfig", () => {
         { STAFF_SESSION_IDLE_TIMEOUT_SECONDS: "30000" },
         { STAFF_ACCESS_TOKEN_TTL_SECONDS: "30" },
         { PARENT_ACCESS_TOKEN_TTL_SECONDS: "7200" },
+        { PARENT_ACCESS_TOKEN_TTL_SECONDS: "901" },
+        { STAFF_ACCESS_TOKEN_TTL_SECONDS: "901" },
+        { STAFF_ACCESS_TOKEN_TTL_SECONDS: "3600" },
         { REFRESH_REUSE_GRACE_SECONDS: "600" },
       ]) assert.throws(() => loadConfig({ ...valid, ...bad }), ConfigError, JSON.stringify(bad));
     });

@@ -15,7 +15,7 @@ const UUID = "123e4567-e89b-42d3-a456-426614174000";
 const BASES = [
   "/api/auth/login", "/api/auth/session", "/api/registrations", "/api/email-otp/send", "/api/onboarding", "/api/onboarding/pdf", "/api/onboarding/submit",
   "/api/live-location", "/api/live-location/start", `/api/enrolments/${UUID}/itinerary`, "/api/join/a-school/main/a-trip", "/api/school-logos/a-school/main",
-  "/api/admin/auth/login", "/api/admin/auth/session", "/api/admin/itinerary/trips", `/api/admin/trips/${UUID}/itinerary`, `/api/admin/trips/${UUID}/itinerary/${UUID}`,
+  "/api/admin/auth/otp/login", "/api/admin/auth/session", "/api/admin/itinerary/trips", `/api/admin/trips/${UUID}/itinerary`, `/api/admin/trips/${UUID}/itinerary/${UUID}`,
   "/api/admin/schools", "/api/admin/staff", "/api/admin/audit", `/api/admin/trips/${UUID}/live-location/team-lead`, "/api/mobile/auth/login", "/api/mobile/me",
   "/api/health", "/api/health/ready", "/api/enrolments", "/api/auth/password", "/api",
 ];
@@ -148,7 +148,7 @@ describe("header attacks: the API only ever sees one valid address and no forged
     for (const role of ["public", "staff"]) {
       const { seen } = sites[role];
       seen.length = 0;
-      const okTarget = role === "public" ? ["POST", "/api/auth/login"] : ["POST", "/api/admin/auth/login"];
+      const okTarget = role === "public" ? ["POST", "/api/auth/login"] : ["POST", "/api/admin/auth/otp/login"];
       for (let i = 0; i < 300; i++) {
         const headers = {};
         for (let j = 0, n = 1 + Math.floor(rnd() * 6); j < n; j++) {

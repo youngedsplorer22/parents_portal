@@ -38,7 +38,7 @@ export const HELP = `Developer commands (npm run ops -- <command> ...)
     portal:status
 
   Sales accounts (the allowlist)
-    sales:allow --email name@company.com --name "Full Name"   Adds the exact address; its owner then sets a password.
+    sales:allow --email name@company.com --name "Full Name"   Adds the exact address; it signs in with an emailed code.
     sales:list
     sales:disable <email>   |   sales:enable <email>
     sales:assign <school>/<branch>/<trip> --email name@company.com   Assigns a Sales user to a specific trip.
@@ -219,17 +219,17 @@ export function createOps({ db, env = {}, user = "developer" }) {
       if (!input.success) throw new OpsError(input.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("\n"));
       const made = await staff.createSales(actor, input.data);
       out(`Added ${made.email} to the Sales list (status: ${made.status}).`);
-      out("They can now open the Sales portal, choose 'First time or forgot your password?', and set a password with an emailed code.");
+      out("They can now open the portal they are assigned to and sign in with a code sent to that email address (Sales have no password).");
       out("Once they sign in they will see the trip bound to their portal (npm run ops -- portal:status).");
     },
 
     async "sales:list"(_args, out) {
       const { rows } = await db.query(
-        `SELECT email_normalized AS email, (first_name || ' ' || last_name) AS name, disabled_at, (password_hash IS NULL) AS pending
+        `SELECT email_normalized AS email, (first_name || ' ' || last_name) AS name, disabled_at
            FROM login_details WHERE role = 'sales' ORDER BY email_normalized`,
       );
       if (rows.length === 0) out("No Sales accounts.");
-      for (const r of rows) out(`${r.email.padEnd(40)} ${(r.disabled_at ? "disabled" : r.pending ? "waiting for password" : "active").padEnd(22)} ${r.name}`);
+      for (const r of rows) out(`${r.email.padEnd(40)} ${(r.disabled_at ? "disabled" : "active").padEnd(22)} ${r.name}`);
     },
 
     async "sales:disable"({ positional }, out) {

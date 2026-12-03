@@ -21,6 +21,8 @@ const school = async (as, name) => (await as.post("/api/admin/schools", { name }
 describe("cross-role access attempts", () => {
   it("sales gets 404 on every old admin address, whatever the path id", async () => {
     const s = await school(admin.as, "Admin School");
+    // A school exists in the database only through its trips (there is no schools table), so give it one.
+    await admin.as.post(`/api/admin/schools/${s.id}/trips`, { title: "Jaipur 2027", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" });
     const id = "00000000-0000-4000-8000-000000000000";
     for (const [m, path, body] of [
       ["get", "/api/admin/staff"], ["post", "/api/admin/staff", { name: "X", email: "x@example.com" }], ["patch", `/api/admin/staff/${id}`, { active: false }],
@@ -40,10 +42,12 @@ describe("cross-role access attempts", () => {
     assert.equal((await h.api.get("/api/enrolments/resume", { cookie: admin.cookie })).status, 401);
   });
 
-  it("the audit log still records changes (its admin API is kept, only the panel page is gone)", async () => {
-    await school(admin.as, "Admin School");
+  it("the audit API is still there for an admin and closed to Sales (changes are written to the server log: there is no audit table)", async () => {
+    const s = await school(admin.as, "Admin School");
+    assert.equal((await admin.as.post(`/api/admin/schools/${s.id}/trips`, { title: "Jaipur 2027", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).status, 201);
     const res = await admin.as.get("/api/admin/audit");
     assert.equal(res.status, 200);
-    assert.ok(res.body.entries.some((e) => e.action === "school.create" && e.staffEmail === "admin@example.com"));
+    assert.ok(Array.isArray(res.body.entries));
+    assert.equal((await alice.as.get("/api/admin/audit")).status, 404);
   });
 });

@@ -8,7 +8,7 @@ Code: `apps/api/src/modules/sessions/` (shared engine and cookies), `auth/` (par
 
 | | Parents | Staff (Admin and Sales) | Setting |
 |---|---|---|---|
-| Access token | 15 min | 15 min | `PARENT_ACCESS_TOKEN_TTL_SECONDS`, `STAFF_ACCESS_TOKEN_TTL_SECONDS` (60 to 3600) |
+| Access token | 15 min | 15 min | `PARENT_ACCESS_TOKEN_TTL_SECONDS`, `STAFF_ACCESS_TOKEN_TTL_SECONDS` (60 to 900; never longer than 15 minutes) |
 | Inactivity limit (refresh token lifetime) | 3 days | 2 hours | `PARENT_SESSION_IDLE_TIMEOUT_SECONDS`, `STAFF_SESSION_IDLE_TIMEOUT_SECONDS` |
 | Absolute limit (never extended) | 7 days | 8 hours | `SESSION_TTL_SECONDS`, `STAFF_SESSION_TTL_SECONDS` (unchanged names) |
 | Replay grace for simultaneous refreshes | 20 s | 20 s | `REFRESH_REUSE_GRACE_SECONDS` (0 to 120) |

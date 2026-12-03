@@ -150,10 +150,10 @@ describe("registration with a password", () => {
     assert.equal(session.body.user.email, EMAIL);
   });
 
-  it("assigns no school from the client: the stored value is a fixed placeholder", async () => {
+  it("assigns no school from the client: signing up without a trip creates no registration at all (nothing to assign a school to)", async () => {
     await h.signUp(EMAIL);
-    const [row] = (await pool.query("SELECT legacy_school_name AS school FROM onboarding_details WHERE login_id = (SELECT id FROM login_details WHERE email_normalized = $1)", [EMAIL])).rows;
-    assert.equal(row.school, "Unassigned");
+    const { rows } = await pool.query("SELECT school_key, legacy_school_name FROM onboarding_details WHERE login_id = (SELECT id FROM login_details WHERE email_normalized = $1)", [EMAIL]);
+    assert.deepEqual(rows, []);
   });
 
   it("rejects a leftover confirmPassword field and spends nothing", async () => {
@@ -197,7 +197,7 @@ describe("registration with a password", () => {
   });
 
   it("is atomic: if saving the password fails, no account exists and the token is not spent", async () => {
-    const broken = await open({ db: failingDb(pool, /INSERT INTO password_credentials/) });
+    const broken = await open({ db: failingDb(pool, /INSERT INTO login_details \(email_normalized, role, first_name, last_name, phone, password_hash/) });
     const token = await broken.verifiedToken(EMAIL, "registration");
     const res = await broken.api.post("/api/registrations", {
       firstName: "A", lastName: "B", role: "Student", phone: "9876543210", email: EMAIL, password: TEST_PASSWORD, verificationToken: token,

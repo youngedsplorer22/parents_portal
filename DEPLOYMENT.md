@@ -96,9 +96,8 @@ So any proxy in front of the backend must pass the browser's Host through unchan
   production without a valid value. An address that is not exactly one valid IP falls back to the connecting address, never to
   another entry. Do not test any of this by sending forged headers to a real endpoint such as a sign-in route.
 - **What a portal forwards.** A portal's web server forwards only the calls its own website makes, by exact method and path. The Sales
-  UI ships in every public portal build (`__HAS_STAFF__=true`), so public portals forward the parent calls **and** the 13 Sales routes
-  (Sales sign-in, password, session, refresh, logout, itinerary). The staff-only build (`PORTAL_ROLE=staff`) forwards only the same
-  13 Sales routes. Everything else — `/api/mobile/*`, `/api/health*`, the enrolment list (`GET /api/enrolments`), discarding a draft
+  UI ships in every public portal build (`__HAS_STAFF__=true`), so public portals forward the parent calls **and** the 16 Sales routes
+  (Sales emailed-code sign-in, session, refresh, logout, itinerary, trip documents, school logo). There is no separate Sales build any more. Everything else — `/api/mobile/*`, `/api/health*`, the enrolment list (`GET /api/enrolments`), discarding a draft
   (`DELETE /api/onboarding`) and any other method or address — is answered with a JSON 404 by the web server and never reaches the
   API. The mobile routes stay in the API for later. The full lists are in `apps/web-server/src/api-policy.js`.
 - **Host header and request bodies (portal web servers).** A request must carry exactly one well-formed `Host` header (a host name,
@@ -236,12 +235,11 @@ other three portals or the API.
 database. Neither the switch nor this rollback has been run on Railway or on the live database, and how you redeploy the previous
 website build in Railway (redeploy the earlier deployment, or rebuild the earlier configuration) has not been checked.
 
-### Portal service settings (each public portal, and the Sales portal)
+### Portal service settings (each of the four public portals)
 Each portal's web server refuses to start in production (NODE_ENV=production, or on Railway) unless it knows what it is. `PORTAL_ROLE` is set
-in the start command of each `railway/<name>.json` (`public` for the four registration portals, `staff` for the Sales portal), so it follows the
-folder being served and a Sales build can never run as a registration portal or the other way round. A `public` portal also refuses to start
-without `PORTAL_PROXY_SECRET` (32 or more characters, equal to its `PORTAL_PROXY_SECRET_<TEMPLATE>` on the API); the `staff` portal refuses to
-start if it has one. No message ever prints a secret. Locally, none of this is needed. If a Railway service overrides the start command in its own
+in the start command of each `railway/<name>.json` (`public` for all four portals; the separate `staff` Sales portal was retired, and Sales use
+these same portals). A portal also refuses to start without `PORTAL_PROXY_SECRET` (32 or more characters, equal to its
+`PORTAL_PROXY_SECRET_<TEMPLATE>` on the API). No message ever prints a secret. Locally, none of this is needed. If a Railway service overrides the start command in its own
 settings, that override must keep `PORTAL_ROLE`.
 
 ### Production settings for the server (a Railway variable change: yours to make, never made by code here)
@@ -256,8 +254,8 @@ settings, that override must keep `PORTAL_ROLE`.
   trip is both bound (`portal:bind`) and open (`trip:open`); see *First production deployment, in order*.
 
 ### Sales and itineraries
-A Sales person is an exact email address a developer added (`npm run ops -- sales:allow`); only that address can set a password (by an
-emailed code) and sign in. When Sales logs in, they see the **one trip the deployment is configured for** — the same trip parents
+A Sales person is an exact email address a developer added (`npm run ops -- sales:allow`); only that address can sign in, with a one-time code
+emailed to it (Sales have no password). When Sales logs in, they see the **one trip the deployment is configured for** — the same trip parents
 register for on that portal — and can add and edit itinerary items for it. No manual trip assignment is required. Everything else
 under `/api/admin` does not exist (404). Participants read their own trip's itinerary, read-only, from the Itinerary section of their
 dashboard.
@@ -266,14 +264,15 @@ dashboard.
 mechanisms, in priority order:
 1. **Portal key** (`x-portal-key` header, set by the public portal web server on every request it forwards). The API matches it
    against the configured `PORTAL_PROXY_SECRET_<TEMPLATE>` variables to find the template key, then looks up `portal_deployments`.
-   This is the mechanism used by combined public+staff deployments: no extra env var is needed on the API.
-2. **`STAFF_DEPLOYMENT_TEMPLATE_KEY`** env var (optional). Set to one of the four template keys for a staff-only deployment
-   (`PORTAL_ROLE=staff`) where no portal web server sends a portal key. If neither mechanism yields a template key, the trip list
-   is empty and Sales sees "No trip is configured for this portal yet."
+   This is the production mechanism for all four portals: no extra env var is needed on the API.
+2. **`STAFF_DEPLOYMENT_TEMPLATE_KEY`** env var (optional, never needed in production). A fallback for an API that is called without any portal
+   web server in front of it (for example local development). Set it to one of the four template keys. If neither mechanism yields a
+   template key, the trip list is empty and Sales sees "No trip is configured for this portal yet." Leave it unset on Railway: the four
+   portals always send a portal key.
 
 **Parent registrations and Sales itinerary management use the same canonical trip identity.** The parent portal resolves the trip
 through the portal key → `portal_deployments` path; Sales resolves the same trip through the same table, via the same portal key
-(for public portals) or the env var (for staff-only portals). They are always the same row.
+(through the four public portals; the env var is only the local-development fallback above). They are always the same row.
 
 ### Removing the old admin accounts (once, per database)
 `npm run ops -- admin:remove` lists the old admin accounts and what points at them (a dry run). `--apply --confirm <database name>` deletes
@@ -382,7 +381,7 @@ of them on the default root `railway.json`: that file is the legacy single servi
 | Public portal: Domestic, without payment | `railway/portal-domestic-free.json` | The same, for its own portal. |
 | Public portal: International, with payment | `railway/portal-international-paid.json` | The same, for its own portal. |
 | Public portal: International, without payment | `railway/portal-international-free.json` | The same, for its own portal. |
-| Sales portal | `railway/portal-staff.json` | The Sales website through the web server (`PORTAL_ROLE=staff`). Health check `/healthz`. |
+| (retired) Sales portal | `railway/portal-staff.json` | Removed. Sales use the four public portals above (their `/sales/login`), each scoped to its own trip. Delete the Railway service if one still exists. |
 
 Variables, by service (names only; set them in the service's **Variables** tab, never in a file or the repository):
 - **API:** `NODE_ENV=production`, `DATABASE_URL` (reference the Postgres service's private URL), `ALLOW_PRODUCTION_DATABASE=true`,
@@ -427,8 +426,8 @@ without it, and an unbound portal, or a portal whose bound trip is not open, nev
    already serves a school and you are switching it, the order is different and matters: deploy the new website first, then
    `portal:bind`, then `trip:open` (see *Switching a portal from school A to school B*).
 7. **Verify, with registrations still closed:** the API readiness check and every portal's `/healthz`; each portal's trip page says
-   registration is closed; `portal:status` shows the right trip for each portal; a Sales person can set a password with the emailed
-   code, sign in, see the deployment's configured trip and edit an itinerary item; and, if participants already exist, one can still sign in
+   registration is closed; `portal:status` shows the right trip for each portal; a Sales person can sign in with the emailed
+   code, see the deployment's configured trip and edit an itinerary item; and, if participants already exist, one can still sign in
    and see their dashboard.
 8. **Verify the registration workflow end to end** before any public use: emailed code, save and resume, submit, PDF generated and
    stored in Google Drive, payment status (paid portals), and the dashboard sections (Personal Details, Payment Status, Insurance,

@@ -3,10 +3,9 @@ import { createApp } from "../src/app.js";
 import { createStaff } from "../src/modules/staff/provision.js";
 import { startAdminFixture } from "./support/fixture-admin.js";
 import { answerFields, getDefinition } from "../src/modules/onboarding/definitions.js";
-import { captureSender, counterCodes, fakeClock, registrationFields, testAuthConfig, testOtpConfig, testStaffConfig } from "./helpers.js";
+import { ACK, captureSender, counterCodes, fakeClock, registrationFields, testAuthConfig, testOtpConfig, testStaffConfig } from "./helpers.js";
 
 const SEC = 1000;
-export const STAFF_PASSWORD = "staff-passphrase-123";
 
 /** The real app on a random local port, with a capturing sender and a controllable OTP clock. */
 export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passwordHashing, renderPdf, pdfRendering, drive, pdfStorage, trustProxyHops }) {
@@ -93,16 +92,40 @@ export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passw
     return { res, cookie: cookieOf(res), refreshCookie: refreshCookieOf(res) };
   }
 
-  /** Creates a staff account the way the provisioning script does (no HTTP route exists for this). */
-  async function makeStaff({ email = "sales@example.com", role = "sales", name = "Sam Sales", password = STAFF_PASSWORD } = {}) {
-    await createStaff(db, services.staff.passwords, { email, name, role, password });
-    return { email, password };
+  /** Creates a Sales account the way the provisioning script does (no HTTP route exists for this). Sales have no password. */
+  async function makeStaff({ email = "sales@example.com", role = "sales", name = "Sam Sales" } = {}) {
+    await createStaff(db, { email, name, role });
+    return { email };
   }
   const staffCookieOf = (res) => (res.setCookie.find((c) => c.startsWith("pp_staff_access=") && !c.startsWith("pp_staff_access=;")) ?? "").split(";")[0];
   const staffRefreshCookieOf = (res) => (res.setCookie.find((c) => c.startsWith("pp_staff_refresh=") && !c.startsWith("pp_staff_refresh=;")) ?? "").split(";")[0];
-  /** Signs a staff member in over HTTP and returns their cookie plus a small authenticated client. */
-  async function staffSignIn(email, password = STAFF_PASSWORD, opts) {
-    const res = await api.post("/api/admin/auth/login", { email, password }, opts);
+  /**
+   * Signs a Sales member in over HTTP with the emailed code (the only way in) and returns their cookie plus a small
+   * authenticated client. For an email with no Sales account no code is sent, so the response is the failed sign-in.
+   */
+  async function staffSignIn(email, _ignored, opts) {
+    // Mail to a Sales account is sent in the background: wait for it. An address that is not an active Sales account gets none.
+    const mailAfter = async (before) => {
+      for (let i = 0; i < 25 && sender.sent.length === before; i++) await new Promise((r) => setTimeout(r, 10));
+      return sender.sent.length > before;
+    };
+    clock.advance(31 * SEC);
+    const before = sender.sent.length;
+    let asked = await api.post("/api/admin/auth/otp/send", { email }, opts);
+    // Two apps on one database each have their own fake clock: wait out a cooldown set by the other one's clock.
+    for (let i = 0; i < 3 && asked.status === 429 && asked.body?.error?.retryAfterSeconds; i++) {
+      clock.advance((asked.body.error.retryAfterSeconds + 1) * SEC);
+      asked = await api.post("/api/admin/auth/otp/send", { email }, opts);
+    }
+    let mailed = asked.status === 200 && (await mailAfter(before));
+    if (asked.status === 200 && !mailed && asked.body?.alreadySent) {
+      // A code was already pending (never delivered, or expired): ask for a new one.
+      clock.advance(31 * SEC);
+      const again = await api.post("/api/admin/auth/otp/resend", { email }, opts);
+      mailed = again.status === 200 && (await mailAfter(before));
+    }
+    const code = mailed ? sender.last().code : "000000";
+    const res = await api.post("/api/admin/auth/otp/login", { email, code }, opts);
     const cookie = staffCookieOf(res);
     const as = {
       get: (p, o) => api.get(p, { cookie, ...o }),
@@ -113,7 +136,7 @@ export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passw
     };
     return { res, cookie, refreshCookie: staffRefreshCookieOf(res), as };
   }
-  /** Adds a Sales email to the allowlist with no password yet, as the developer command `sales:allow` does. */
+  /** Adds a Sales email to the allowlist, as the developer command `sales:allow` does. */
   const allowSales = (email, name = "Sam Sales") => services.staffManagement.createSales({ id: null, email: "cli:test" }, { email, name });
   /** makeStaff + staffSignIn in one step. */
   async function staffUser(over = {}) {
@@ -129,28 +152,10 @@ export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passw
       return { res: { status: 200, body: { staff: { email: "admin@example.com", role: "admin" } } }, cookie: "pp_staff_access=fixture", refreshCookie: "", as, fixture: true };
     }
     const made = await makeStaff(over);
-    return staffSignIn(made.email, made.password);
-  }
-
-  /**
-   * The real first-time-setup / forgot-password flow over HTTP: request -> emailed code -> verify -> confirm.
-   * Resolves to the confirm response. Asserts that a code really was "emailed" to this address.
-   */
-  async function staffSetPassword(email, password, { confirmPassword = password } = {}) {
-    clock.advance(31 * SEC);
-    const before = sender.sent.length;
-    const asked = await api.post("/api/admin/auth/password/request", { email });
-    assert.equal(asked.status, 200, JSON.stringify(asked.body));
-    await new Promise((r) => setTimeout(r, 50)); // delivery runs in the background
-    assert.equal(sender.sent.length, before + 1, "a code was emailed");
-    assert.equal(sender.last().email, email);
-    const verified = await api.post("/api/admin/auth/password/verify", { email, code: sender.last().code });
-    assert.equal(verified.status, 200, JSON.stringify(verified.body));
-    return api.post("/api/admin/auth/password/confirm", { email, verificationToken: verified.body.verificationToken, password, confirmPassword });
+    return staffSignIn(made.email);
   }
 
   return {
-    staffSetPassword,
     makeStaff, allowSales, staffSignIn, staffUser, staffCookieOf, staffRefreshCookieOf,
     api, base, clock, sender, logged, warned, services, verifiedToken, signUp, logIn, cookieOf, refreshCookieOf,
     fixture,
@@ -182,4 +187,18 @@ export function validAnswers(tourType, role) {
     else out[field.key] = `Sample ${field.key}`.slice(0, field.max);
   }
   return out;
+}
+
+/**
+ * Fills in and submits a parent's form for one enrolment through the real API (the form must be submitted before a parent can
+ * see any trip document or itinerary). `who` is { cookie, enrolmentId }. Returns the submit response.
+ */
+export async function submitEnrolment(h, who, { tourType = "domestic", role = "student" } = {}) {
+  const base = validAnswers(tourType, role);
+  const data = { ...base, ...Object.fromEntries(Object.entries({ fullName: "Asha Rao", dateOfBirth: "2016-05-04", phone: "9876543210" }).filter(([k]) => k in base)) };
+  const saved = await h.api.put("/api/onboarding", { tourType, data, currentSection: null, version: null, enrolmentId: who.enrolmentId }, { cookie: who.cookie });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const res = await h.api.post("/api/onboarding/submit", { version: saved.body.form.version, enrolmentId: who.enrolmentId, ...ACK }, { cookie: who.cookie });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  return res;
 }

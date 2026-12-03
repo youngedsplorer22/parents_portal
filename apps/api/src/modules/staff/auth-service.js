@@ -1,8 +1,6 @@
 import { withTransaction } from "../../db/transaction.js";
 import { refreshRaceError } from "../auth/errors.js";
 import { createTokenSessions } from "../sessions/token-sessions.js";
-import { createLoginThrottle } from "../auth/login-throttle.js";
-import { createPasswordHasher } from "../auth/password.js";
 import { normalizeEmail } from "../email-otp/validation.js";
 import { recordAudit } from "./audit.js";
 import { staffInvalidCredentialsError, staffUnauthenticatedError } from "./errors.js";
@@ -17,7 +15,7 @@ import { staffInvalidCredentialsError, staffUnauthenticatedError } from "./error
  */
 const STAFF_LOGIN_PURPOSE = "staff_login";
 
-export function createStaffAuthService({ db, config, gate, logger = console, passwords = createPasswordHasher({ cost: config.scryptCost, gate }), emailOtp = null }) {
+export function createStaffAuthService({ db, config, logger = console, emailOtp = null }) {
   const sessions = createTokenSessions({
     db,
     secret: config.hmacSecret,
@@ -32,56 +30,34 @@ export function createStaffAuthService({ db, config, gate, logger = console, pas
       reuseGraceSeconds: config.reuseGraceSeconds,
     },
   });
-  const throttle = createLoginThrottle({
-    db,
-    config: config.login,
-    name: "stafflogin",
-    lockedMessage: "Too many sign-in attempts. Please wait a while and try again.",
-  });
-
   const activeStaff = async (id) =>
     (await db.query(
       "SELECT id, email_normalized, first_name, last_name, role FROM login_details WHERE id = $1 AND disabled_at IS NULL AND role NOT IN ('parent', 'system')",
       [id],
     )).rows[0] ?? null;
 
-  async function login({ email, password, ip }) {
-    const ticket = passwords.reserve();
-    let staff;
-    try {
-      await throttle.begin({ email, ip });
-      const { rows } = await db.query(
-        "SELECT id, email_normalized, first_name, last_name, role, password_hash, disabled_at FROM login_details WHERE email_normalized = $1 AND role NOT IN ('parent', 'system')",
-        [email],
-      );
-      staff = rows[0];
-      const ok =
-        staff && !staff.disabled_at && staff.role === "sales" && staff.password_hash
-          ? await passwords.verify(password, staff.password_hash, { ticket })
-          : await passwords.verifyDecoy(password, { ticket });
-      if (!ok) throw staffInvalidCredentialsError();
-    } finally {
-      ticket.release();
-    }
-
-    return withTransaction(db, async (client) => {
-      await throttle.clearIn(client, email);
-      const session = await sessions.createIn(client, staff.id);
-      await recordAudit(client, { id: staff.id, email: staff.email_normalized }, "staff.login", "staff", staff.id, {});
-      return { session, staff: publicStaff(staff) };
-    });
-  }
-
-  async function sendLoginOtp({ email, ip }) {
-    email = normalizeEmail(email);
+  /**
+   * Asks for a sign-in code. Every address gets the SAME answer, the same timing and the same limits: a code is stored for any
+   * address (so wrong guesses are counted and locked out the same way), but it is only EMAILED when the address is an active Sales
+   * account. Nobody can learn from this endpoint, or from the sign-in that follows, which addresses are Sales accounts.
+   */
+  const deliveryFor = async (email) => {
     const { rows } = await db.query(
       "SELECT id FROM login_details WHERE email_normalized = $1 AND role = 'sales' AND disabled_at IS NULL",
       [email],
     );
-    if (rows[0] && emailOtp) {
-      return emailOtp.send({ email, purpose: STAFF_LOGIN_PURPOSE, ip });
-    }
-    return { expiresInSeconds: config.otpTtlSeconds ?? 300, resendAvailableInSeconds: config.resendCooldownSeconds ?? 30, delivery: "none", alreadySent: false };
+    return rows[0] ? "background" : "none";
+  };
+
+  async function sendLoginOtp({ email, ip }) {
+    email = normalizeEmail(email);
+    return emailOtp.send({ email, purpose: STAFF_LOGIN_PURPOSE, ip, delivery: await deliveryFor(email) });
+  }
+
+  /** "Send a new code": replaces the pending code (the old one stops working). Same answer for every address. */
+  async function resendLoginOtp({ email, ip }) {
+    email = normalizeEmail(email);
+    return emailOtp.resend({ email, purpose: STAFF_LOGIN_PURPOSE, ip, delivery: await deliveryFor(email) });
   }
 
   async function loginWithOtp({ email, code }) {
@@ -134,10 +110,9 @@ export function createStaffAuthService({ db, config, gate, logger = console, pas
 
   const purgeExpired = async () => {
     await sessions.purgeExpired();
-    await throttle.purgeOld();
   };
 
-  return { login, sendLoginOtp, loginWithOtp, authenticate, refreshSession, logout, purgeExpired, passwords, policy: sessions.policy };
+  return { sendLoginOtp, resendLoginOtp, loginWithOtp, authenticate, refreshSession, logout, purgeExpired, policy: sessions.policy };
 }
 
 function publicStaff(row) {

@@ -73,7 +73,7 @@ There are three separate identities. A session of one kind never works for anoth
 | Identity | Sign in | Credential | Used for |
 |---|---|---|---|
 | Parent (Student, Teacher, Team Leader) | Email code (OTP) to register, then email and password | HttpOnly cookies `pp_access` (short) and `pp_refresh` | `/api/auth`, `/api/onboarding`, `/api/enrolments`, `/api/live-location` |
-| Staff (Sales only) | Email and password. An account exists only if a developer added the exact email address (`npm run ops -- sales:allow`); the owner sets the password by emailed code. There is no admin account or login. | HttpOnly cookies `pp_staff_access` and `pp_staff_refresh` | `/api/admin` |
+| Staff (Sales only) | Emailed one-time code only (`/api/admin/auth/otp/send`, `/otp/resend`, `/otp/login`). There is no Sales password. An account exists only if a developer added the exact email address (`npm run ops -- sales:allow`). There is no admin account or login. | HttpOnly cookies `pp_staff_access` and `pp_staff_refresh` | `/api/admin` |
 | Mobile app | Email and password | Bearer token pair in the response body (`Authorization: Bearer <token>`), no cookies | `/api/mobile` |
 
 Cookies are `HttpOnly`, `SameSite=Strict`, `Secure` in production, and scoped to their own paths. A state-changing request that carries an `Origin` header must come from the same host. An access token that has expired answers `401 UNAUTHENTICATED`; the client then calls the matching `/refresh` route once and repeats the request.
@@ -127,9 +127,9 @@ The caller can reach only their own enrolments and forms; any other id is `404`.
 
 ## 5. Staff routes (Sales session, `/api/admin`)
 
-The Sales API is sign-in, password and itinerary, and nothing else. There is **no admin API**: no route exists for schools, trips, staff, assignments, portal bindings, logos, audit or live-location administration. Any other address under `/api/admin` answers a signed-in Sales user `404 NOT_FOUND` (and anyone without a session `401`). Those operations are developer commands (`docs/DEVELOPER-CLI.md`), not HTTP.
+The Sales API is emailed-code sign-in, trip documents and itinerary, and nothing else. There is no Sales password. There is **no admin API**: no route exists for schools, trips, staff, assignments, portal bindings, logos, audit or live-location administration. Any other address under `/api/admin` answers a signed-in Sales user `404 NOT_FOUND` (and anyone without a session `401`). Those operations are developer commands (`docs/DEVELOPER-CLI.md`), not HTTP.
 
-Authentication: `POST /auth/login`, `/auth/logout`, `/auth/refresh`, `GET /auth/session`, `POST /auth/password`, and the first-time setup / forgot-password flow `POST /auth/password/request`, `/resend`, `/verify`, `/confirm`. A code is sent only to an address on the Sales list.
+Authentication: `POST /auth/otp/send`, `/auth/otp/resend`, `/auth/otp/login`, `/auth/logout`, `/auth/refresh`, `GET /auth/session`. A code is sent only to an address on the Sales list; every other address gets the same answer.
 
 ### 5.1 Itinerary (Sales, for assigned trips only)
 A Sales person reaches a trip only while a developer has assigned it to them. One person may hold many trips and one trip may have many people.

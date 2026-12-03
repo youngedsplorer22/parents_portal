@@ -1,4 +1,4 @@
-// A stateful stand-in for the Sales staff API (sign-in, password, itinerary) and the public trip page lookup, for UI tests. It follows the real
+// A stateful stand-in for the Sales staff API (emailed-code sign-in, itinerary) and the public trip page lookup, for UI tests. It follows the real
 // API contract (same paths, bodies, error codes and role rules) but keeps everything in memory.
 import { vi } from "vitest";
 import { apiError, reply } from "./helpers.js";
@@ -40,8 +40,10 @@ export function createFakeAdmin({ role = "sales", signedIn = true, schools = [],
 
   const routes = [
     ["GET", /^\/api\/admin\/auth\/session$/, () => (state.signedIn ? reply(200, { authenticated: true, staff: state.staff }) : apiError(401, "UNAUTHENTICATED", { renewable: false }))],
-    ["POST", /^\/api\/admin\/auth\/login$/, (m, b) => {
-      if (b.email !== state.staff.email || b.password !== "right-staff-password") return apiError(401, "INVALID_CREDENTIALS");
+    // Sales sign in with an emailed code only. send answers the same for every address; login accepts the code "123456" for the Sales account.
+    ["POST", /^\/api\/admin\/auth\/otp\/(send|resend)$/, () => reply(200, { expiresInSeconds: 900, resendAvailableInSeconds: 30, delivery: "smtp", alreadySent: false })],
+    ["POST", /^\/api\/admin\/auth\/otp\/login$/, (m, b) => {
+      if (b.email !== state.staff.email || b.code !== "123456") return apiError(401, "INVALID_CREDENTIALS");
       state.signedIn = true;
       return reply(200, { authenticated: true, staff: state.staff });
     }],
@@ -108,22 +110,6 @@ export function createFakeAdmin({ role = "sales", signedIn = true, schools = [],
       list.splice(idx, 1);
       return reply(200, { deleted: true });
     })],
-    ["POST", /^\/api\/admin\/auth\/password\/(request|resend)$/, () => reply(200, { expiresInSeconds: 900, resendAvailableInSeconds: 30, delivery: "smtp", alreadySent: false })],
-    ["POST", /^\/api\/admin\/auth\/password\/verify$/, (m, b) =>
-      b.code === "123456" ? reply(200, { verified: true, verificationToken: "STAFFVERIFYTOKEN", verificationTokenExpiresInSeconds: 900 }) : apiError(400, "INVALID_CODE", { attemptsRemaining: 4 })],
-    ["POST", /^\/api\/admin\/auth\/password\/confirm$/, (m, b) => {
-      if (b.verificationToken !== "STAFFVERIFYTOKEN") return apiError(403, "VERIFICATION_REQUIRED");
-      if (typeof b.password !== "string" || b.password.length < 10 || b.password !== b.confirmPassword) return apiError(400, "VALIDATION_ERROR", { fields: [{ path: "password", message: "Password must be at least 10 characters." }] });
-      const p = state.team.find((x) => x.email === b.email);
-      const firstTime = Boolean(p && !p.hasPassword);
-      if (p) {
-        p.hasPassword = true;
-        if (p.status === "pending") p.status = "active";
-      }
-      return reply(200, { passwordSet: true, firstTime });
-    }],
-    ["POST", /^\/api\/admin\/auth\/password$/, needStaff((m, b) =>
-      b.currentPassword === "right-staff-password" ? reply(200, { passwordChanged: true }) : apiError(400, "CURRENT_PASSWORD_INCORRECT"))],
     ["GET", /^\/api\/join\/([^/]+\/[^/]+\/[^/]+)$/, (m) => {
       const r = state.joinResponses[decodeURIComponent(m[1])];
       return r ? (typeof r === "function" ? r() : r.clone()) : apiError(404, "TRIP_NOT_FOUND");
@@ -140,7 +126,7 @@ export function createFakeAdmin({ role = "sales", signedIn = true, schools = [],
     if (queued !== undefined) return typeof queued === "function" ? queued(body) : queued;
     // Like the server: a Sales account reaches the itinerary routes, trip-documents, school-logo routes, and its own sign-in routes.
     if (state.signedIn && state.staff.role === "sales" && url.startsWith("/api/admin/") && !/^\/api\/admin\/(auth\/|itinerary\/trips$|trips\/[^/]+\/(itinerary(\/[^/]+)?|documents(\/[^/]+)?|school-logo)$)/.test(url)) return apiError(403, "FORBIDDEN");
-    if (state.accessExpired && url.startsWith("/api/admin/") && !/^\/api\/admin\/auth\/(login|logout|refresh|password\/)/.test(url)) return apiError(401, "UNAUTHENTICATED");
+    if (state.accessExpired && url.startsWith("/api/admin/") && !/^\/api\/admin\/auth\/(otp\/|logout|refresh)/.test(url)) return apiError(401, "UNAUTHENTICATED");
     for (const [m, pattern, fn] of routes) {
       const match = m === method && pattern.exec(url);
       if (match) return fn(match, body);

@@ -407,12 +407,15 @@ describe("the reset authorisation: binding, expiry and replay", () => {
     assert.equal((await passwordLogin(EMAIL, TEST_PASSWORD)).status, 200);
   });
 
-  it("a successful reset also kills any other unused reset authorisation for that email", async () => {
+  it("only the newest reset authorisation works: an older unused one is dead the moment a new one is issued, and a used one never works again", async () => {
     const first = await resetToken(EMAIL);
     const second = await resetToken(EMAIL);
-    assert.equal((await confirmReset(confirmBody(EMAIL, first))).status, 200);
+    assert.equal((await confirmReset(confirmBody(EMAIL, first, "first-chosen-pass"))).status, 403);
+    assert.equal((await passwordLogin(EMAIL, "first-chosen-pass")).status, 401);
+    assert.equal((await confirmReset(confirmBody(EMAIL, second))).status, 200);
     assert.equal((await confirmReset(confirmBody(EMAIL, second, "second-chosen-pass"))).status, 403);
     assert.equal((await passwordLogin(EMAIL, "second-chosen-pass")).status, 401);
+    assert.equal((await passwordLogin(EMAIL, NEW_PASSWORD)).status, 200);
   });
 });
 

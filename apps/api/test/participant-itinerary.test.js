@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
-import { startApp } from "./harness.js";
+import { startApp, submitEnrolment } from "./harness.js";
 import { createTestPool, registrationFields, resetTables, slugsOf, syncSchoolDetails } from "./helpers.js";
 
-// A participant (Student, Teacher or Team Lead) reads the itinerary of THEIR OWN registration's trip, read-only, even after the
-// trip is closed. The server finds the trip from the registration; the browser cannot name a trip or another person's id.
+// A participant (Student, Teacher or Team Lead) reads the itinerary of THEIR OWN registration's trip, read-only, while the trip is
+// active. Once the trip is closed they have no access to it (see trip-closure-access.test.js). The server finds the trip from the registration; the browser cannot name a trip or another person's id.
 const pool = createTestPool();
 let h;
 let admin;
@@ -34,13 +34,16 @@ beforeEach(async () => {
 afterEach(() => h.close());
 after(() => pool.end());
 
-const join = async (email, trip, role = "Student") => {
+const join = async (email, trip, role = "Student", { submit = true } = {}) => {
   const verificationToken = await h.verifiedToken(email, "registration");
   const res = await h.api.post("/api/registrations", { ...registrationFields(email, { role }), verificationToken, publicTrip: slugsOf(trip) });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   const cookie = h.cookieOf(res);
   const enrolmentId = (await h.api.get("/api/enrolments", { cookie })).body.enrolments[0].id;
-  return { cookie, enrolmentId };
+  const who = { cookie, enrolmentId };
+  // A parent sees the itinerary only once their own form is submitted.
+  if (submit) await submitEnrolment(h, who, { tourType: trip === tripB ? "international" : "domestic", role: role === "Student" ? "student" : role === "Teacher" ? "teacher" : "team_leader" });
+  return who;
 };
 const itin = (p, who) => h.api.get(`/api/enrolments/${who.enrolmentId ?? p}/itinerary`, { cookie: who.cookie });
 const tripAId = async () => (await sales.as.get("/api/admin/itinerary/trips")).body.trips[0].id;
@@ -71,14 +74,17 @@ describe("a participant reads their own trip's itinerary", () => {
     assert.equal((await itin(null, me)).body.items[0].title, "Arrive and check in");
   });
 
-  it("after the trip is closed (and its page switched off) the participant can still read it", async () => {
+  it("after the trip is closed (and its page switched off) the participant can no longer read it, and nothing is deleted", async () => {
     const me = await join("b@example.com", tripA);
     await add({ dayNumber: 1, title: "Arrive" });
+    assert.equal((await itin(null, me)).status, 200);
     await admin.as.post(`/api/admin/trips/${tripA.id}/status`, { status: "closed" });
     await admin.as.post(`/api/admin/trips/${tripA.id}/public-registration`, { enabled: false });
     const res = await itin(null, me);
-    assert.equal(res.status, 200);
-    assert.equal(res.body.items.length, 1);
+    assert.equal(res.status, 404);
+    assert.doesNotMatch(JSON.stringify(res.body), /Arrive|Jaipur/);
+    const { rows } = await pool.query("SELECT jsonb_array_length(itinerary) AS n FROM school_details WHERE id = $1", [tripA.id]);
+    assert.equal(rows[0].n, 1, "the itinerary is kept for history");
   });
 });
 

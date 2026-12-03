@@ -491,19 +491,37 @@ export function createCatalogService({ db, config }) {
   }
 
   // ------------------------------------------------------------ public pages
-  /** Per-IP limit: counts every lookup (valid or not) in the window. In-memory sliding window per IP. */
+  /**
+   * Per-IP limit: counts every lookup (valid or not) in the window. In-memory sliding window per IP.
+   * Memory stays bounded: records whose window has passed are swept out (at most once per window), and the number of tracked
+   * addresses never exceeds maxTracked (the least recently seen are dropped first), however many addresses call.
+   */
   const lookupWindows = new Map();
+  let nextLookupSweep = 0;
+  const sweepLookups = (now, cutoff) => {
+    for (const [key, hits] of lookupWindows) if (hits[hits.length - 1] <= cutoff) lookupWindows.delete(key);
+    nextLookupSweep = now + config.joinLookups.windowSeconds * 1000;
+  };
   function guardLookup(ip) {
     if (!ip) return;
-    const { windowSeconds, max } = config.joinLookups;
+    const { windowSeconds, max, maxTracked = 10000 } = config.joinLookups;
     const now = Date.now();
     const cutoff = now - windowSeconds * 1000;
+    if (now >= nextLookupSweep) sweepLookups(now, cutoff);
     const hits = (lookupWindows.get(ip) ?? []).filter((ts) => ts > cutoff);
     if (hits.length >= max) {
       const wait = Math.max(1, Math.ceil((hits[0] + windowSeconds * 1000 - now) / 1000));
       throw lookupRateLimitedError(wait);
     }
     hits.push(now);
+    lookupWindows.delete(ip); // re-insert: the Map's order is then least- to most-recently seen
+    if (lookupWindows.size >= maxTracked) {
+      sweepLookups(now, cutoff);
+      for (const key of lookupWindows.keys()) {
+        if (lookupWindows.size < maxTracked) break;
+        lookupWindows.delete(key);
+      }
+    }
     lookupWindows.set(ip, hits);
   }
 
@@ -536,12 +554,20 @@ export function createCatalogService({ db, config }) {
    * and grant nothing by themselves: they only name a trip, and whether it takes registrations is decided here, on the
    * server, from the database. Returns no ids. Rate limited per IP.
    */
-  async function resolvePublicTrip(slugs, ip) {
+  async function resolvePublicTrip(slugs, ip, { portal = null } = {}) {
     guardLookup(ip);
     if (!validSlugs(slugs)) throw publicTripNotFoundError();
     const { rows } = await db.query(PUBLIC_SELECT, [slugs.school, slugs.branch, slugs.trip]);
     const r = rows[0];
     if (!isPublished(r)) throw publicTripNotFoundError();
+    // Only the trip bound to THIS portal deployment is described, and only while it is active. Any other trip (another
+    // deployment's, an unbound one, a closed one) gets the same generic "not available" answer, so nothing about it leaks.
+    // The portal is proven by its secret (middleware/portal-identity.js). With PORTAL_BINDING_REQUIRED a caller that is no
+    // portal sees nothing; without it (local development) a caller that is no portal is not restricted, but a proven portal is.
+    if (r.trip_status !== "active") throw publicTripNotFoundError();
+    if (config.requireBinding ? portal === null || r.template_key !== portal || !r.is_deployed : portal !== null && (r.template_key !== portal || !r.is_deployed)) {
+      throw publicTripNotFoundError();
+    }
     const logo = logoUrl(r.school_slug, r.school_branch_slug, r.logo_version);
     return {
       school: { name: r.school_name, ...(r.school_branch ? { branch: r.school_branch } : {}), ...(logo ? { logo } : {}) },
@@ -573,6 +599,8 @@ export function createCatalogService({ db, config }) {
     listSchools, createSchool, updateSchool, setSchoolLogo, removeSchoolLogo, schoolLogo,
     listTrips, getTrip, createTrip, updateTrip, changeTripStatus, setPublicRegistration,
     resolvePublicTrip, resolvePublicTripForRegistration,
+    /** Test hook: how many addresses the lookup limiter is tracking. */
+    trackedLookupAddresses: () => lookupWindows.size,
     /** True when PORTAL_BINDING_REQUIRED is on: then a sign-up must come from a trip's page (see registrations). */
     requiresPortalBinding: Boolean(config.requireBinding),
   };

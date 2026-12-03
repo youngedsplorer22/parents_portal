@@ -158,13 +158,16 @@ export function createDriveClient({
     async findOrCreateFolder(name, parentId, key) {
       const q = [`mimeType = ${quote(FOLDER)}`, "trashed = false", `appProperties has { key='ye_key' and value=${quote(key)} }`, ...(parentId ? [`${quote(parentId)} in parents`] : [])].join(" and ");
       const found = await call(filesUrl({ q, fields: "files(id)", pageSize: "10", spaces: "drive" }));
-      if (Array.isArray(found.files) && found.files[0]?.id) return found.files[0].id;
+      if (Array.isArray(found.files) && found.files[0]?.id) {
+        if (!safeId(found.files[0].id)) throw new DriveError("DRIVE_ERROR");
+        return found.files[0].id;
+      }
       const created = await call(`${apiBase}/files?${new URLSearchParams({ fields: "id" })}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, mimeType: FOLDER, ...(parentId ? { parents: [parentId] } : {}), appProperties: { ye_key: key } }),
       });
-      if (typeof created.id !== "string") throw new DriveError("DRIVE_ERROR");
+      if (!safeId(created.id)) throw new DriveError("DRIVE_ERROR");
       return created.id;
     },
 
@@ -190,7 +193,7 @@ export function createDriveClient({
         headers: { "content-type": `multipart/related; boundary=${boundary}` },
         body,
       });
-      if (typeof file.id !== "string") throw new DriveError("DRIVE_ERROR");
+      if (!safeId(file.id)) throw new DriveError("DRIVE_ERROR");
       return { id: file.id, size: Number(file.size) };
     },
 
@@ -213,7 +216,7 @@ export function createDriveClient({
         headers: { "content-type": `multipart/related; boundary=${boundary}` },
         body,
       });
-      if (typeof file.id !== "string") throw new DriveError("DRIVE_ERROR");
+      if (!safeId(file.id)) throw new DriveError("DRIVE_ERROR");
       return { id: file.id, size: Number(file.size) };
     },
 
@@ -222,4 +225,9 @@ export function createDriveClient({
       return call(`${apiBase}/files/${encodeURIComponent(id)}`, { method: "DELETE" }, { expect: "none" });
     },
   };
+}
+
+/** A Drive file id is letters, digits, "_" and "-" only. Anything else from Drive is refused, never stored or put in a URL. */
+function safeId(id) {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id);
 }

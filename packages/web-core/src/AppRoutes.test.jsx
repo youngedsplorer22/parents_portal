@@ -176,143 +176,109 @@ describe("from the public page into registration", () => {
   });
 });
 
-describe("/sales/login: first-time setup and forgot password", () => {
-  const GOOD = "a-strong-pass-123";
-  const openFlow = async (be) => {
-    at("/sales");
+describe("/sales/login: sign in with an emailed code (Sales have no password)", () => {
+  const SALES = "sales@example.com";
+  const askForCode = async (email = SALES) => {
+    await user.type(await screen.findByLabelText("Email address"), email);
+    await user.click(screen.getByRole("button", { name: /Send me a code/ }));
+    await screen.findByLabelText("6-digit code");
+  };
+
+  it("has an email step only: no password field, no 'set a password' or 'forgot password' link, and no way to change a password", async () => {
+    createFakeAdmin({ signedIn: false });
+    at("/sales/login");
     await screen.findByRole("heading", { name: "Sales log in" });
-    await user.click(screen.getByRole("button", { name: "First time or forgot your password?" }));
-    return be;
-  };
-  const sendCode = async (email) => {
-    await user.type(screen.getByLabelText("Work email address"), email);
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    await screen.findByRole("heading", { name: "Enter verification code" });
-  };
-  const enterCode = async (code = "123456") => {
-    await user.click(screen.getByLabelText("Digit 1 of 6"));
-    await user.paste(code);
-    await user.click(screen.getByRole("button", { name: /Verify OTP/ }));
-  };
-  const toPasswordStep = async (email = "New.Hire@Example.com") => {
-    await sendCode(email);
-    await enterCode();
-    await screen.findByRole("heading", { name: "Choose your password" });
-  };
-
-  it("is reachable from the login page and explains both situations", async () => {
-    await openFlow(createFakeAdmin({ signedIn: false }));
-    expect(screen.getByRole("heading", { name: "Set up or reset your password" })).toBeInTheDocument();
-    expect(screen.getByText(/First time\? We'll email you a code/)).toBeInTheDocument();
-    expect(screen.getByText(/Forgot it\? The same steps let you reset it/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(screen.queryByText(/forgot your password|first time/i)).not.toBeInTheDocument();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
   });
 
-  it("walks email -> code -> password, never claiming whether the address is staff", async () => {
-    const be = await openFlow(createFakeAdmin({ signedIn: false, team: [{ id: "t1", email: "new.hire@example.com", name: "New Hire", role: "sales", status: "pending", hasPassword: false }] }));
-    await toPasswordStep();
-    expect(be.calls(/password\/request/)[0].body).toEqual({ email: "new.hire@example.com" });
-    expect(be.calls(/password\/verify/)[0].body).toEqual({ email: "new.hire@example.com", code: "123456" });
-    await user.type(screen.getByLabelText("New password"), GOOD);
-    await user.type(screen.getByLabelText("Confirm new password"), GOOD);
-    await user.click(screen.getByRole("button", { name: "Save password" }));
-    expect(await screen.findByRole("heading", { name: "Password set" })).toBeInTheDocument();
-    expect(be.calls(/password\/confirm/)[0].body).toEqual({ email: "new.hire@example.com", verificationToken: "STAFFVERIFYTOKEN", password: GOOD, confirmPassword: GOOD });
-    expect(document.body.textContent).not.toContain(GOOD);
-    expect(document.body.textContent).not.toContain("STAFFVERIFYTOKEN");
-    expect(storageIsEmpty()).toBe(true);
+  it("asks for the email, then the 6-digit code from the email, then signs in and opens the dashboard", async () => {
+    const be = createFakeAdmin({ role: "sales", signedIn: false });
+    at("/sales/login");
+    await askForCode();
+    expect(be.calls(/POST \/api\/admin\/auth\/otp\/send/)[0].body).toEqual({ email: SALES });
+    await user.type(screen.getByLabelText("6-digit code"), "123456");
+    await user.click(screen.getByRole("button", { name: /^Log in/ }));
+    expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
+    expect(be.calls(/POST \/api\/admin\/auth\/otp\/login/)[0].body).toEqual({ email: SALES, code: "123456" });
   });
 
-  it("the code screen says 'If an account exists ...' (it never confirms an account exists)", async () => {
-    await openFlow(createFakeAdmin({ signedIn: false }));
-    await sendCode("stranger@example.com");
-    const line = screen.getByText((_, el) => el?.tagName === "P" && /^If an account exists for stranger@example\.com, we've sent it a 6-digit code/.test(el.textContent));
-    expect(line).toBeInTheDocument();
-    expect(line.textContent).not.toMatch(/we sent a|your account|is registered/i);
+  it("never says whether the address is a Sales account: the same message for any address", async () => {
+    createFakeAdmin({ signedIn: false });
+    at("/sales/login");
+    await askForCode("someone.else@example.com");
+    expect(screen.getByText(/If someone\.else@example\.com is a Sales account, a 6-digit code was sent to it\./)).toBeInTheDocument();
   });
 
-  it("for an account that already has a password the final screen says it was RESET and that all devices were signed out", async () => {
-    await openFlow(createFakeAdmin({ signedIn: false, team: [{ id: "t1", email: "sam@example.com", name: "Sam", role: "sales", status: "active", hasPassword: true }] }));
-    await toPasswordStep("sam@example.com");
-    await user.type(screen.getByLabelText("New password"), GOOD);
-    await user.type(screen.getByLabelText("Confirm new password"), GOOD);
-    await user.click(screen.getByRole("button", { name: "Save password" }));
-    expect(await screen.findByRole("heading", { name: "Password reset" })).toBeInTheDocument();
-    expect(screen.getByText(/signed out everywhere/)).toBeInTheDocument();
+  it("a wrong code shows a clear message, clears the code and stays on the code step", async () => {
+    createFakeAdmin({ role: "sales", signedIn: false });
+    at("/sales/login");
+    await askForCode();
+    await user.type(screen.getByLabelText("6-digit code"), "999999");
+    await user.click(screen.getByRole("button", { name: /^Log in/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/That code didn't work/);
+    expect(screen.getByLabelText("6-digit code")).toHaveValue("");
+    expect(screen.queryByRole("heading", { name: "Sales dashboard" })).not.toBeInTheDocument();
   });
 
-  it("does not sign anyone in: 'Go to log in' returns to the login form with the typed email filled and no password", async () => {
-    const be = await openFlow(createFakeAdmin({ signedIn: false }));
-    await toPasswordStep("sam@example.com");
-    await user.type(screen.getByLabelText("New password"), GOOD);
-    await user.type(screen.getByLabelText("Confirm new password"), GOOD);
-    await user.click(screen.getByRole("button", { name: "Save password" }));
-    await user.click(await screen.findByRole("button", { name: /Go to log in/ }));
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Email address")).toHaveValue("sam@example.com");
-    expect(screen.getByLabelText("Password")).toHaveValue("");
-    expect(be.calls(/auth\/session/).every((c) => c.method === "GET")).toBe(true);
+  it("checks the email and the six digits before asking the server", async () => {
+    const be = createFakeAdmin({ signedIn: false });
+    at("/sales/login");
+    await user.click(await screen.findByRole("button", { name: /Send me a code/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter your email address.");
+    expect(be.calls(/otp\/send/)).toHaveLength(0);
+    await askForCode();
+    await user.type(screen.getByLabelText("6-digit code"), "123");
+    await user.click(screen.getByRole("button", { name: /^Log in/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter the 6-digit code from your email.");
+    expect(be.calls(/otp\/login/)).toHaveLength(0);
   });
 
-  it("checks the email, the code and the password before asking the server", async () => {
-    const be = await openFlow(createFakeAdmin({ signedIn: false }));
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    expect(screen.getByText("Enter your work email address.")).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Work email address"), "nope");
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    expect(screen.getByText("Enter a valid email address.")).toBeInTheDocument();
-    expect(be.calls(/password\/request/)).toHaveLength(0);
-
-    await user.clear(screen.getByLabelText("Work email address"));
-    await sendCode("sam@example.com");
-    await user.click(screen.getByLabelText("Digit 1 of 6"));
-    await user.paste("12");
-    await user.click(screen.getByRole("button", { name: /Verify OTP/ }));
-    expect(screen.getByText("Enter the 6-digit verification code.")).toBeInTheDocument();
-    expect(be.calls(/password\/verify/)).toHaveLength(0);
+  it("'Send a new code' asks the server for a new code, and 'Use a different email' returns to an empty-code email step", async () => {
+    const be = createFakeAdmin({ signedIn: false });
+    at("/sales/login");
+    await askForCode();
+    await user.click(screen.getByRole("button", { name: "Send a new code" }));
+    await waitFor(() => expect(be.calls(/POST \/api\/admin\/auth\/otp\/resend/)).toHaveLength(1));
+    expect(be.calls(/POST \/api\/admin\/auth\/otp\/resend/)[0].body).toEqual({ email: SALES });
+    await user.click(screen.getByRole("button", { name: "Use a different email" }));
+    expect(await screen.findByLabelText("Email address")).toBeInTheDocument();
+    expect(screen.queryByLabelText("6-digit code")).not.toBeInTheDocument();
   });
 
-  it("a wrong code shows how many attempts remain and stays on the code step", async () => {
-    await openFlow(createFakeAdmin({ signedIn: false }));
-    await sendCode("sam@example.com");
-    await enterCode("000000");
-    expect(await screen.findByRole("alert")).toHaveTextContent(/incorrect.*4 attempts left/);
-    expect(screen.getByRole("heading", { name: "Enter verification code" })).toBeInTheDocument();
+  it("the login screen is the portal's frosted card with the logo, and is NOT inside the .admin wrapper", async () => {
+    createFakeAdmin({ signedIn: false });
+    const view = at("/sales");
+    const heading = await screen.findByRole("heading", { name: "Sales log in" });
+    expect(heading.closest("main.parent-portal > section.glass-card > .auth-content")).not.toBeNull();
+    expect(heading.closest(".admin")).toBeNull();
+    expect(screen.getByAltText("Young Edsplorer")).toHaveClass("brand-logo");
+    expect(view.container.querySelector(".admin")).toBeNull();
+    expect(screen.getByLabelText("Email address").closest(".input-wrap")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /Send me a code/ })).toHaveClass("primary-button");
+    expect(screen.getByText("Young Edsplorer sales team only")).toHaveClass("staff-caption");
   });
 
-  it("an expired verification at the last step returns to the email step with a clear message", async () => {
-    const be = await openFlow(createFakeAdmin({ signedIn: false }));
-    await toPasswordStep("sam@example.com");
-    be.queue("POST /api/admin/auth/password/confirm", apiError(403, "VERIFICATION_REQUIRED"));
-    await user.type(screen.getByLabelText("New password"), GOOD);
-    await user.type(screen.getByLabelText("Confirm new password"), GOOD);
-    await user.click(screen.getByRole("button", { name: "Save password" }));
-    expect(await screen.findByText(/expired or was already used/)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Set up or reset your password" })).toBeInTheDocument();
-  });
+  it("a signed-in person who opens the login address is sent to the panel (no loop), and signed-out visitors cannot see protected pages", async () => {
+    const Here = () => <p data-testid="where">{useLocation().pathname}</p>;
+    const visit = (path) => render(<MemoryRouter initialEntries={[path]}><AppRoutes /><Here /></MemoryRouter>);
+    const inBe = createFakeAdmin();
+    const view = visit("/sales/login");
+    expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
+    expect(screen.getByTestId("where").textContent).toBe("/sales/dashboard");
+    view.unmount();
+    expect(inBe.calls(/auth\/session/).length).toBeGreaterThan(0);
 
-  it("applies the password rules in the browser (the server is still the authority)", async () => {
-    const be = await openFlow(createFakeAdmin({ signedIn: false }));
-    await toPasswordStep("sam@example.com");
-    await user.type(screen.getByLabelText("New password"), "short");
-    await user.type(screen.getByLabelText("Confirm new password"), "different");
-    await user.click(screen.getByRole("button", { name: "Save password" }));
-    expect(screen.getByText(/at least 10 characters/)).toBeInTheDocument();
-    expect(screen.getByText("Passwords do not match.")).toBeInTheDocument();
-    expect(be.calls(/password\/confirm/)).toHaveLength(0);
-  });
-
-  it("'Back to log in' abandons the flow without sending anything", async () => {
-    const be = await openFlow(createFakeAdmin({ signedIn: false }));
-    await user.click(screen.getByRole("button", { name: "Back to log in" }));
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(be.calls(/password\//)).toHaveLength(0);
-  });
-
-  it("'Change email' on the code step goes back to the email step without losing safety", async () => {
-    await openFlow(createFakeAdmin({ signedIn: false }));
-    await sendCode("sam@example.com");
-    await user.click(screen.getByRole("button", { name: /Change email/ }));
-    expect(await screen.findByRole("heading", { name: "Set up or reset your password" })).toBeInTheDocument();
+    const outBe = createFakeAdmin({ signedIn: false });
+    // The old password pages no longer exist: they are just protected, unknown addresses.
+    for (const path of ["/sales/staff", "/sales/dashboard", "/sales/password", "/sales/login/setup", "/sales/schools/x", "/sales/trips/x"]) {
+      const v = visit(path);
+      expect(await screen.findByRole("heading", { name: "Sales log in" }), path).toBeInTheDocument();
+      expect(screen.getByTestId("where").textContent, path).toBe("/sales/login");
+      v.unmount();
+    }
+    expect(outBe.calls(/api\/admin\/(staff|audit|schools|trips)/)).toHaveLength(0);
   });
 });
 
@@ -331,322 +297,6 @@ describe("the frosted card has no stray line across its content", () => {
     for (const m of css.matchAll(/([^{}]*\.(?:glass-card|auth-content|auth-form|otp-form)[^{}]*::(?:after|before)[^{}]*)\{([^}]*)\}/g)) {
       assert.fail(`pseudo-element on the card or its form: ${m[1].trim()}`);
     }
-  });
-});
-
-describe("staff sign-in screens use the portal's authentication design", () => {
-  const inside = (el, selector) => Boolean(el.closest(selector));
-
-  it("the login screen is the portal's frosted card with the logo, and is NOT inside the .admin wrapper", async () => {
-    createFakeAdmin({ signedIn: false });
-    const view = at("/sales");
-    const heading = await screen.findByRole("heading", { name: "Sales log in" });
-    expect(inside(heading, "main.parent-portal > section.glass-card > .auth-content")).toBe(true);
-    expect(inside(heading, ".admin")).toBe(false);
-    expect(screen.getByAltText("Young Edsplorer")).toHaveClass("brand-logo");
-    expect(view.container.querySelector(".admin")).toBeNull();
-    expect(screen.getByLabelText("Email address").closest(".input-wrap")).not.toBeNull();
-    expect(screen.getByRole("button", { name: /Log in/ })).toHaveClass("primary-button");
-    expect(screen.getByText("Young Edsplorer sales team only")).toHaveClass("staff-caption");
-  });
-
-  it("every setup screen (email, code, password, done) is in the same card and outside .admin", async () => {
-    const be = createFakeAdmin({ signedIn: false });
-    at("/sales");
-    await screen.findByRole("heading", { name: "Sales log in" });
-    await user.click(screen.getByRole("button", { name: "First time or forgot your password?" }));
-    const check = (name) => {
-      const h = screen.getByRole("heading", { name });
-      expect(inside(h, ".glass-card .auth-content"), name).toBe(true);
-      expect(inside(h, ".admin"), name).toBe(false);
-      expect(screen.getByAltText("Young Edsplorer"), name).toBeInTheDocument();
-    };
-    check("Set up or reset your password");
-    await user.type(screen.getByLabelText("Work email address"), "sam@example.com");
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    await screen.findByRole("heading", { name: "Enter verification code" });
-    check("Enter verification code");
-    await user.click(screen.getByLabelText("Digit 1 of 6"));
-    await user.paste("123456");
-    await user.click(screen.getByRole("button", { name: /Verify OTP/ }));
-    await screen.findByRole("heading", { name: "Choose your password" });
-    check("Choose your password");
-    await user.type(screen.getByLabelText("New password"), "a-strong-pass-123");
-    await user.type(screen.getByLabelText("Confirm new password"), "a-strong-pass-123");
-    await user.click(screen.getByRole("button", { name: "Save password" }));
-    await screen.findByRole("heading", { name: "Password reset" });
-    check("Password reset");
-    expect(be.calls(/password\/request/)).toHaveLength(1);
-  });
-
-  it("the code step is the portal's six-box component, wired to the STAFF endpoints with the server's timers", async () => {
-    const be = createFakeAdmin({ signedIn: false });
-    at("/sales");
-    await screen.findByRole("heading", { name: "Sales log in" });
-    await user.click(screen.getByRole("button", { name: "First time or forgot your password?" }));
-    await user.type(screen.getByLabelText("Work email address"), "sam@example.com");
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    await screen.findByRole("heading", { name: "Enter verification code" });
-    expect(screen.getAllByLabelText(/Digit \d of 6/)).toHaveLength(6);
-    expect(screen.getByText(/Code expires in 15:00/)).toBeInTheDocument(); // the server's 900 seconds (15 minutes)
-    expect(screen.getByRole("button", { name: /Resend OTP in \d+s/ })).toBeDisabled(); // the server's 30 second cooldown
-    expect(be.calls().every((c) => !c.url.startsWith("/api/email-otp"))).toBe(true); // never the generic code routes
-  });
-
-  it("the work email box starts EMPTY, even if the login form had an address, and is not auto-fillable", async () => {
-    createFakeAdmin({ signedIn: false });
-    at("/sales");
-    await user.type(await screen.findByLabelText("Email address"), "saved.login@example.com");
-    await user.click(screen.getByRole("button", { name: "First time or forgot your password?" }));
-    const box = screen.getByLabelText("Work email address");
-    expect(box).toHaveValue("");
-    expect(box).toHaveAttribute("autocomplete", "off");
-    expect(box).toHaveAttribute("data-1p-ignore", "true");
-    expect(box).toHaveAttribute("data-lpignore", "true");
-    expect(box).not.toHaveAttribute("autocomplete", "username");
-    // the normal login box is still a normal login field
-    await user.click(screen.getByRole("button", { name: "Back to log in" }));
-    expect(await screen.findByLabelText("Email address")).toHaveAttribute("autocomplete", "username");
-  });
-
-  it("the countdown follows the server's time and counts down accurately", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      createFakeAdmin({ signedIn: false });
-      at("/sales");
-      await screen.findByRole("heading", { name: "Sales log in" });
-      await user.click(screen.getByRole("button", { name: "First time or forgot your password?" }));
-      await user.type(screen.getByLabelText("Work email address"), "sam@example.com");
-      await user.click(screen.getByRole("button", { name: "Send code" }));
-      await screen.findByText(/Code expires in 15:00/);
-      await act(async () => { vi.advanceTimersByTime(61_000); });
-      expect(await screen.findByText(/Code expires in 13:59/)).toBeInTheDocument();
-      await act(async () => { vi.advanceTimersByTime(14 * 60_000); });
-      expect(await screen.findByText("This code has expired. Request a new code.")).toBeInTheDocument();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("the setup email box shows who the code will go to as you type, and going back empties it", async () => {
-    createFakeAdmin({ signedIn: false });
-    at("/sales");
-    await screen.findByRole("heading", { name: "Sales log in" });
-    await user.click(screen.getByRole("button", { name: "First time or forgot your password?" }));
-    expect(screen.getByText("Type the address yourself; it is never filled in for you.")).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Work email address"), "Sandbox.Admin@Example.test");
-    expect(screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "A code will be sent to sandbox.admin@example.test. Check that this is the address you mean.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    await screen.findByRole("heading", { name: "Enter verification code" });
-    await user.click(screen.getByRole("button", { name: /Change email/ }));
-    expect(await screen.findByLabelText("Work email address")).toHaveValue("");
-  });
-
-  it("the signed-in admin pages and navbar are unchanged: still inside .admin with the same header", async () => {
-    createFakeAdmin();
-    const view = at("/sales");
-    await screen.findByRole("heading", { name: "Sales dashboard" });
-    expect(view.container.querySelector(".admin > .admin-header")).not.toBeNull();
-    expect(screen.getByRole("navigation", { name: "Sales portal sections" })).toBeInTheDocument();
-    expect(document.querySelector(".parent-portal")).toBeNull();
-  });
-});
-
-describe("/sales/password: change your own password", () => {
-  const GOOD = "changed-pass-4321";
-  const open = async (be) => {
-    at("/sales/password");
-    await screen.findByRole("heading", { name: "Change password" });
-    return be;
-  };
-  const fill = async ({ current = "right-staff-password", next = GOOD, confirm = next } = {}) => {
-    if (current) await user.type(screen.getByLabelText("Current password"), current);
-    if (next) await user.type(screen.getByLabelText("New password"), next);
-    if (confirm) await user.type(screen.getByLabelText("Confirm new password"), confirm);
-    await user.click(screen.getByRole("button", { name: "Change password" }));
-  };
-
-  it("changes the password with the current one, clears the fields, and says so", async () => {
-    const be = await open(createFakeAdmin());
-    await fill();
-    expect(await screen.findByText("Your password was changed.")).toBeInTheDocument();
-    expect(be.calls(/POST .*auth\/password$/)[0].body).toEqual({ currentPassword: "right-staff-password", password: GOOD, confirmPassword: GOOD });
-    expect(screen.getByLabelText("Current password")).toHaveValue("");
-    expect(screen.getByLabelText("New password")).toHaveValue("");
-    expect(document.body.textContent).not.toContain(GOOD);
-    expect(storageIsEmpty()).toBe(true);
-  });
-
-  it("a wrong current password is explained and keeps the user on the page", async () => {
-    await open(createFakeAdmin());
-    await fill({ current: "not-my-password" });
-    expect(await screen.findByRole("alert")).toHaveTextContent("The current password is incorrect.");
-    expect(screen.queryByText("Your password was changed.")).not.toBeInTheDocument();
-  });
-
-  it("checks everything before sending: all fields, length, match, and a different new password", async () => {
-    const be = await open(createFakeAdmin());
-    await user.click(screen.getByRole("button", { name: "Change password" }));
-    expect(screen.getByText("Enter your current password.")).toBeInTheDocument();
-    expect(screen.getByText("Create a password.")).toBeInTheDocument();
-    await fill({ current: "right-staff-password", next: "right-staff-password", confirm: "right-staff-password" });
-    expect(screen.getByText("Choose a password different from your current one.")).toBeInTheDocument();
-    expect(be.calls(/POST .*auth\/password$/)).toHaveLength(0);
-  });
-
-  it("an ended session sends the user back to log in", async () => {
-    const be = await open(createFakeAdmin());
-    be.state.refreshOk = false; // the sign-in itself is over, so the page's one renewal attempt is refused
-    be.queue("POST /api/admin/auth/password", apiError(401, "UNAUTHENTICATED"));
-    await fill();
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-  });
-});
-
-describe("back navigation in the staff sign-in and password screens", () => {
-  const Where = () => <p data-testid="where">{useLocation().pathname}</p>;
-  const visit = (entries, index) =>
-    render(<MemoryRouter initialEntries={entries} initialIndex={index ?? entries.length - 1}><AppRoutes /><Where /></MemoryRouter>);
-  const where = () => screen.getByTestId("where").textContent;
-  const GOOD = "a-strong-pass-123";
-  const toCode = async (email = "sam@example.com") => {
-    await user.type(screen.getByLabelText("Work email address"), email);
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    await screen.findByRole("heading", { name: "Enter verification code" });
-  };
-  const toPassword = async () => {
-    await toCode();
-    await user.click(screen.getByLabelText("Digit 1 of 6"));
-    await user.paste("123456");
-    await user.click(screen.getByRole("button", { name: /Verify OTP/ }));
-    await screen.findByRole("heading", { name: "Choose your password" });
-  };
-
-  it("the setup flow has its own address, and the login page's link goes there", async () => {
-    createFakeAdmin({ signedIn: false });
-    visit(["/sales"]);
-    await user.click(await screen.findByRole("button", { name: "First time or forgot your password?" }));
-    expect(where()).toBe("/sales/login/setup");
-    expect(await screen.findByRole("heading", { name: "Set up or reset your password" })).toBeInTheDocument();
-  });
-
-  it("opening or refreshing the setup address starts at the email step with nothing carried over", async () => {
-    createFakeAdmin({ signedIn: false });
-    visit(["/sales/login/setup"]);
-    expect(await screen.findByRole("heading", { name: "Set up or reset your password" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Work email address")).toHaveValue("");
-    expect(storageIsEmpty()).toBe(true);
-  });
-
-  it("the browser's Back from the setup screen returns to the login screen (it is a real history step)", async () => {
-    createFakeAdmin({ signedIn: false });
-    visit(["/sales/login", "/sales/login/setup"]);
-    await screen.findByRole("heading", { name: "Set up or reset your password" });
-    // the history entry before it is the login page: this is what the Back button goes to
-    await user.click(screen.getByRole("button", { name: "Back to log in" }));
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(where()).toBe("/sales/login");
-  });
-
-  it("email step: a visible back arrow returns to log in without sending anything", async () => {
-    const be = createFakeAdmin({ signedIn: false });
-    visit(["/sales/login/setup"]);
-    const back = await screen.findByRole("button", { name: "Back to log in" });
-    expect(back.querySelector("svg")).not.toBeNull();
-    await user.click(back);
-    expect(await screen.findByRole("heading", { name: "Sales log in" })).toBeInTheDocument();
-    expect(be.calls(/password\//)).toHaveLength(0);
-  });
-
-  it("code step: 'Change email' goes back to an EMPTY email step, so the next code goes to whatever is typed fresh", async () => {
-    visit(["/sales/login/setup"]);
-    createFakeAdmin({ signedIn: false });
-    await screen.findByRole("heading", { name: "Set up or reset your password" });
-    await toCode("first@example.com");
-    expect(screen.getByText("first@example.com")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Change email/ }));
-    expect(await screen.findByLabelText("Work email address")).toHaveValue("");
-    await user.type(screen.getByLabelText("Work email address"), "second@example.com");
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    expect(await screen.findByText("second@example.com")).toBeInTheDocument();
-    expect(screen.queryByText("first@example.com")).not.toBeInTheDocument();
-  });
-
-  it("password step: Back asks first, 'Stay here' keeps what was typed, 'Go back' returns to an empty email step", async () => {
-    const be = createFakeAdmin({ signedIn: false });
-    visit(["/sales/login/setup"]);
-    await screen.findByRole("heading", { name: "Set up or reset your password" });
-    await toPassword();
-    await user.type(screen.getByLabelText("New password"), GOOD);
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    expect(screen.getByRole("alertdialog", { name: "Go back?" })).toHaveTextContent(/new code/);
-    await user.click(screen.getByRole("button", { name: "Stay here" }));
-    expect(screen.getByLabelText("New password")).toHaveValue(GOOD);
-
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    await user.click(screen.getByRole("button", { name: "Go back" }));
-    expect(await screen.findByRole("heading", { name: "Set up or reset your password" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Work email address")).toHaveValue("");
-    expect(be.calls(/password\/confirm/)).toHaveLength(0); // nothing was saved by going back
-    expect(document.body.textContent).not.toContain(GOOD);
-  });
-
-  it("finishing returns to log in with the typed address filled and no password", async () => {
-    createFakeAdmin({ signedIn: false });
-    visit(["/sales/login/setup"]);
-    await screen.findByRole("heading", { name: "Set up or reset your password" });
-    await toPassword();
-    await user.type(screen.getByLabelText("New password"), GOOD);
-    await user.type(screen.getByLabelText("Confirm new password"), GOOD);
-    await user.click(screen.getByRole("button", { name: "Save password" }));
-    await user.click(await screen.findByRole("button", { name: /Go to log in/ }));
-    expect(where()).toBe("/sales/login");
-    expect(await screen.findByLabelText("Email address")).toHaveValue("sam@example.com");
-    expect(screen.getByLabelText("Password")).toHaveValue("");
-  });
-
-  it("a signed-in person who opens the login or setup address is sent to the panel (no loop), and signed-out visitors cannot see protected pages", async () => {
-    const inBe = createFakeAdmin();
-    const view = visit(["/sales/login/setup"]);
-    expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
-    expect(where()).toBe("/sales/dashboard");
-    view.unmount();
-    expect(inBe.calls(/auth\/session/).length).toBeGreaterThan(0);
-
-    const outBe = createFakeAdmin({ signedIn: false });
-    for (const path of ["/sales/staff", "/sales/dashboard", "/sales/password", "/sales/schools/x", "/sales/trips/x"]) {
-      const v = visit([path]);
-      expect(await screen.findByRole("heading", { name: "Sales log in" }), path).toBeInTheDocument();
-      expect(where(), path).toBe("/sales/login");
-      v.unmount();
-    }
-    // protected data was never requested without a session
-    expect(outBe.calls(/api\/admin\/(staff|audit|schools|trips)/)).toHaveLength(0);
-  });
-
-  describe("change password page", () => {
-    it("leaves immediately when nothing was typed, and asks first when something was", async () => {
-      createFakeAdmin();
-      visit(["/sales/password"]);
-      await user.type(await screen.findByLabelText("Current password"), "right-staff-password");
-      await user.click(screen.getByRole("button", { name: "Back to dashboard" }));
-      expect(screen.getByRole("alertdialog", { name: "Leave this page?" })).toBeInTheDocument();
-      expect(where()).toBe("/sales/password");
-      await user.click(screen.getByRole("button", { name: "Stay" }));
-      expect(screen.getByLabelText("Current password")).toHaveValue("right-staff-password");
-      await user.click(screen.getByRole("button", { name: "Back to dashboard" }));
-      await user.click(screen.getByRole("button", { name: "Leave" }));
-      expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
-      expect(where()).toBe("/sales/dashboard");
-    });
-
-    it("a clean form goes back without any question", async () => {
-      createFakeAdmin();
-      visit(["/sales/password"]);
-      await user.click(await screen.findByRole("button", { name: "Back to dashboard" }));
-      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-      expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
-    });
   });
 });
 
@@ -772,91 +422,14 @@ describe("retired secret-token links", () => {
   });
 });
 
-describe("show / hide password on every staff password field", () => {
-  const toggle = (name) => screen.getByRole("button", { name });
-
-  it("staff login: masked by default, can be shown, and signing in works while shown", async () => {
-    const be = createFakeAdmin({ signedIn: false });
-    at("/sales");
-    await screen.findByRole("heading", { name: "Sales log in" });
-    const pw = screen.getByLabelText("Password");
-    expect(pw).toHaveAttribute("type", "password");
-    await user.type(screen.getByLabelText("Email address"), "sales@example.com");
-    await user.type(pw, "right-staff-password");
-    await user.click(toggle("Show password"));
-    expect(pw).toHaveAttribute("type", "text");
-    expect(pw).toHaveAttribute("autocomplete", "current-password");
-    await user.click(screen.getByRole("button", { name: /^Log in/ }));
-    expect(await screen.findByRole("heading", { name: "Sales dashboard" })).toBeInTheDocument();
-    expect(be.calls(/POST \/api\/admin\/auth\/login/)[0].body.password).toBe("right-staff-password");
-  });
-
-  it("first-time setup: new and confirm fields have independent toggles", async () => {
-    createFakeAdmin({ signedIn: false });
-    at("/sales");
-    await screen.findByRole("heading", { name: "Sales log in" });
-    await user.click(screen.getByRole("button", { name: "First time or forgot your password?" }));
-    await user.type(screen.getByLabelText("Work email address"), "new.hire@example.com");
-    await user.click(screen.getByRole("button", { name: "Send code" }));
-    await screen.findByRole("heading", { name: "Enter verification code" });
-    await user.click(screen.getByLabelText("Digit 1 of 6"));
-    await user.paste("123456");
-    await user.click(screen.getByRole("button", { name: /Verify OTP/ }));
-    await screen.findByRole("heading", { name: "Choose your password" });
-    expect(screen.getByLabelText("New password")).toHaveAttribute("type", "password");
-    await user.click(toggle("Show new password"));
-    expect(screen.getByLabelText("New password")).toHaveAttribute("type", "text");
-    expect(screen.getByLabelText("Confirm new password")).toHaveAttribute("type", "password");
-    await user.click(toggle("Show password confirmation"));
-    expect(screen.getByLabelText("Confirm new password")).toHaveAttribute("type", "text");
-  });
-
-  it("change password: three independent toggles, and the change works with fields shown", async () => {
-    const be = createFakeAdmin();
-    at("/sales/password");
-    await screen.findByRole("heading", { name: "Change password" });
-    for (const label of ["Current password", "New password", "Confirm new password"]) expect(screen.getByLabelText(label)).toHaveAttribute("type", "password");
-    await user.type(screen.getByLabelText("Current password"), "right-staff-password");
-    await user.type(screen.getByLabelText("New password"), "changed-pass-4321");
-    await user.type(screen.getByLabelText("Confirm new password"), "changed-pass-4321");
-    await user.click(toggle("Show current password"));
-    expect(screen.getByLabelText("Current password")).toHaveAttribute("type", "text");
-    expect(screen.getByLabelText("New password")).toHaveAttribute("type", "password");
-    await user.click(toggle("Show new password"));
-    await user.click(toggle("Show password confirmation"));
-    expect(screen.getByLabelText("Confirm new password")).toHaveAttribute("type", "text");
-    await user.click(screen.getByRole("button", { name: "Change password" }));
-    await waitFor(() => expect(be.calls(/POST .*\/auth\/password$/)).toHaveLength(1));
-    expect(be.calls(/POST .*\/auth\/password$/)[0].body).toEqual({ currentPassword: "right-staff-password", password: "changed-pass-4321", confirmPassword: "changed-pass-4321" });
-  });
-});
-
-describe("regressions found while trying to break things", () => {
-  it("after a successful password change the cleared fields are masked again, even if they were shown", async () => {
-    createFakeAdmin();
-    at("/sales/password");
-    await screen.findByRole("heading", { name: "Change password" });
-    await user.type(screen.getByLabelText("Current password"), "right-staff-password");
-    await user.type(screen.getByLabelText("New password"), "changed-pass-4321");
-    await user.type(screen.getByLabelText("Confirm new password"), "changed-pass-4321");
-    await user.click(screen.getByRole("button", { name: "Show new password" }));
-    expect(screen.getByLabelText("New password")).toHaveAttribute("type", "text");
-    await user.click(screen.getByRole("button", { name: "Change password" }));
-    expect(await screen.findByText("Your password was changed.")).toBeInTheDocument();
-    for (const label of ["Current password", "New password", "Confirm new password"]) {
-      expect(screen.getByLabelText(label)).toHaveValue("");
-      expect(screen.getByLabelText(label)).toHaveAttribute("type", "password");
-    }
-  });
-});
-
 describe("three separate experiences: role-aware sign-in and redirects", () => {
   const Here = () => <p data-testid="where">{useLocation().pathname}</p>;
   const visit = (path) => render(<MemoryRouter initialEntries={[path]}><AppRoutes /><Here /></MemoryRouter>);
   const where = () => screen.getByTestId("where").textContent;
   const signIn = async (email) => {
     await user.type(await screen.findByLabelText("Email address"), email);
-    await user.type(screen.getByLabelText("Password"), "right-staff-password");
+    await user.click(screen.getByRole("button", { name: /Send me a code/ }));
+    await user.type(await screen.findByLabelText("6-digit code"), "123456");
     await user.click(screen.getByRole("button", { name: /^Log in/ }));
   };
 

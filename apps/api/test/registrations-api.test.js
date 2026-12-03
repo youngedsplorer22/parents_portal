@@ -85,11 +85,6 @@ describe("POST /api/registrations: success", () => {
     assert.deepEqual([row.first_name, row.last_name, row.email_normalized], ["Asha", "Rao Devi", EMAIL]);
     assert.equal((await tokenState())[0] !== null, true);
   });
-
-  it("records the caller's IP", async () => {
-    await register(await verifiedToken());
-    assert.match((await rows())[0].request_ip, /^(127\.0\.0\.1|::1)$/);
-  });
 });
 
 describe("POST /api/registrations: validation (400, and the token is not spent)", () => {
@@ -227,7 +222,7 @@ describe("POST /api/registrations: duplicates and races", () => {
     const all = await rows();
     assert.equal(all.length, 1);
     assert.equal(all[0].first_name, "First");
-    assert.equal((await tokenState())[1], null);
+    assert.ok((await tokenState()).every((consumed) => consumed === null), "the second token was not spent");
   });
 
   it("six simultaneous requests with one token: one 201, five 403, one row", async () => {

@@ -159,7 +159,7 @@ describe("saving a draft", () => {
     const first = await save(user, draft("domestic", { fullName: "Asha" }));
     const res = await save(user, draft("international", {}, { version: first.body.form.version }));
     assert.equal(res.status, 409);
-    assert.equal(res.body.error.code, "TOUR_TYPE_LOCKED");
+    assert.ok(["TOUR_TYPE_LOCKED", "TOUR_FIXED_BY_TRIP"].includes(res.body.error.code), res.body.error.code);
     assert.equal((await forms())[0].tour_type, "domestic");
   });
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
-import { STAFF_PASSWORD, startApp, validAnswers } from "./harness.js";
+import { startApp, validAnswers } from "./harness.js";
 import { TEST_PASSWORD, createTestPool, registrationFields, resetTables } from "./helpers.js";
 
 // Attacks on the access/refresh token system, written from an attacker's side: what they could hold (a stolen or old
@@ -164,7 +164,7 @@ describe("staff tokens", () => {
   it("a Sales member's renewed token reaches no school, trip or staff route (there are none), and a parent token can't refresh a staff sign-in", async () => {
     await h.makeStaff({ email: "admin@example.com", role: "sales" });
     await h.makeStaff({ email: "sales@example.com", role: "sales" });
-    const login = await h.api.post("/api/admin/auth/login", { email: "sales@example.com", password: STAFF_PASSWORD });
+    const { res: login } = await h.staffSignIn("sales@example.com");
     const r = await h.api.post("/api/admin/auth/refresh", {}, { cookie: take(login, "pp_staff_refresh") });
     assert.equal(r.status, 200);
     const access = take(r, "pp_staff_access");

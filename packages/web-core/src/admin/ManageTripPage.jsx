@@ -17,7 +17,7 @@ const TABS = [
   { key: "logo", label: "School logo", Icon: Image },
   { key: "itinerary", label: "Itinerary", Icon: ListChecks },
   { key: "insurance", label: "Insurance", Icon: Shield },
-  { key: "transport", label: "Transport", Icon: Ticket },
+  { key: "transport", label: "Train / Flight Tickets", Icon: Ticket },
 ];
 
 const LOGO_MAX_BYTES = 512 * 1024;
@@ -73,7 +73,7 @@ export default function ManageTripPage() {
       {tab === "logo" && <LogoSection tripId={trip.id} expire={expire} />}
       {tab === "itinerary" && <ItinerarySection tripId={trip.id} expire={expire} />}
       {tab === "insurance" && <DocumentSection tripId={trip.id} type="insurance" label="Insurance" expire={expire} multiple={false} accept={DOC_ACCEPT} />}
-      {tab === "transport" && <DocumentSection tripId={trip.id} type="transport" label="Transport tickets" expire={expire} multiple={true} accept={DOC_ACCEPT} />}
+      {tab === "transport" && <DocumentSection tripId={trip.id} type="transport" label="Train / Flight tickets" expire={expire} multiple={true} accept={DOC_ACCEPT} />}
     </>
   );
 }

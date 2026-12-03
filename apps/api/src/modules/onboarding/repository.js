@@ -83,11 +83,11 @@ export async function findContext(q, registrationId) {
             sd.school_name, sd.branch_name AS school_branch,
             sd.school_key AS school_slug, sd.branch_key AS school_branch_slug,
             floor(extract(epoch FROM sd.school_logo_updated_at) * 1000)::bigint AS logo_version,
-            sd.school_id, sd.id AS trip_id, sd.trip_key AS trip_slug
+            sd.school_id, sd.id AS trip_id, sd.trip_key AS trip_slug, sd.status AS trip_status
        FROM onboarding_details od
        JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
       WHERE od.login_id = $1 AND od.school_key IS NOT NULL
-      ORDER BY od.registered_at DESC, od.id DESC LIMIT 1`,
+      ORDER BY (sd.status = 'active') DESC, od.registered_at DESC, od.id DESC LIMIT 1`,
     [registrationId],
   );
   if (current.rows[0]) return current.rows[0];
@@ -114,7 +114,7 @@ export async function findEnrolmentContext(q, registrationId, enrolmentId) {
             sd.school_name, sd.branch_name AS school_branch,
             sd.school_key AS school_slug, sd.branch_key AS school_branch_slug,
             floor(extract(epoch FROM sd.school_logo_updated_at) * 1000)::bigint AS logo_version,
-            sd.school_id, sd.id AS trip_id, sd.trip_key AS trip_slug
+            sd.school_id, sd.id AS trip_id, sd.trip_key AS trip_slug, sd.status AS trip_status
        FROM onboarding_details od
        JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
       WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL`,
@@ -140,7 +140,7 @@ export async function findLegacyContext(q, registrationId) {
 
 /** For the PDF: the account holder's own details (never the password or anything about sessions). */
 export async function findAccount(q, registrationId) {
-  const { rows } = await q.query("SELECT first_name, last_name, role, email_normalized, phone FROM login_details WHERE id = $1 AND role = 'parent'", [registrationId]);
+  const { rows } = await q.query("SELECT first_name, last_name, COALESCE(participant_role, role) AS role, email_normalized, phone FROM login_details WHERE id = $1 AND role = 'parent'", [registrationId]);
   return rows[0] ?? null;
 }
 

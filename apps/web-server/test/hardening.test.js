@@ -176,7 +176,7 @@ describe("request bodies: the API's own limits, enforced before and while stream
       assert.equal(checkApiTarget("public", method, target).maxBody, limit, target);
     }
     assert.equal(checkApiTarget("public", "PUT", "/api/onboarding").maxBody, 64 * KB);
-    assert.equal(checkApiTarget("staff", "POST", "/api/admin/auth/login").maxBody, 8 * KB);
+    assert.equal(checkApiTarget("staff", "POST", "/api/admin/auth/otp/login").maxBody, 8 * KB);
     assert.equal(checkApiTarget("staff", "POST", `/api/admin/trips/${UUID}/itinerary`).maxBody, 8 * KB);
     assert.equal(checkApiTarget("staff", "PATCH", `/api/admin/trips/${UUID}/itinerary/${UUID}`).maxBody, 8 * KB);
     for (const [role, method, target] of [["public", "GET", "/api/auth/session"], ["public", "GET", "/api/onboarding/pdf"], ["public", "GET", "/api/live-location"], ["staff", "GET", "/api/admin/itinerary/trips"]]) {
@@ -201,8 +201,8 @@ describe("request bodies: the API's own limits, enforced before and while stream
   it("the Sales portal's limit is 8 KB", async () => {
     const q = await portal({ role: "staff" });
     try {
-      assert.equal((await exchange(q.port, post("/api/admin/auth/login", filler(8 * KB)), { wait: 400 })).status, 200);
-      assert.equal((await exchange(q.port, post("/api/admin/auth/login", filler(8 * KB + 1)), { wait: 400 })).status, 413);
+      assert.equal((await exchange(q.port, post("/api/admin/auth/otp/login", filler(8 * KB)), { wait: 400 })).status, 200);
+      assert.equal((await exchange(q.port, post("/api/admin/auth/otp/login", filler(8 * KB + 1)), { wait: 400 })).status, 413);
       assert.equal(q.upstream.calls.length, 1);
     } finally {
       await q.close();

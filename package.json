@@ -2,7 +2,7 @@
   "name": "parents-portal",
   "private": true,
   "version": "0.0.0",
-  "description": "Parents Portal monorepo: one shared API, four public registration portals, one staff portal.",
+  "description": "Parents Portal monorepo: one shared API and four public registration portals (Sales use the same portals).",
   "engines": {
     "node": "^22.22.2 || ^24.15.0"
   },
@@ -15,7 +15,7 @@
   "scripts": {
     "build": "npm install --include=dev && npm run build -w @pp/web-core",
     "start": "npm start -w @pp/api",
-    "build:all-portals": "npm run build -w @pp/portal-domestic-paid -w @pp/portal-domestic-free -w @pp/portal-international-paid -w @pp/portal-international-free -w @pp/portal-staff && npm run check:bundles",
+    "build:all-portals": "npm run build -w @pp/portal-domestic-paid -w @pp/portal-domestic-free -w @pp/portal-international-paid -w @pp/portal-international-free && npm run check:bundles",
     "dev:backend": "npm run dev -w @pp/api",
     "dev:frontend": "npm run dev -w @pp/web-core",
     "test": "npm test -w @pp/api && npm test -w @pp/web-core",

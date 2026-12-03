@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
-import { startApp } from "./harness.js";
+import { startApp, submitEnrolment } from "./harness.js";
 import { createTestPool, registrationFields, resetTables, slugsOf } from "./helpers.js";
 
 // Sales authorization for itinerary and trip-document access.
@@ -378,6 +378,7 @@ describe("portal-key-based trip resolution (combined public+staff deployment)", 
     const cookie = h2.cookieOf(reg);
     const { enrolments } = (await h2.api.get("/api/enrolments", { cookie })).body;
     const enrolmentId = enrolments[0].id;
+    await submitEnrolment(h2, { cookie, enrolmentId });
 
     const added = await salesC.as.post(`/api/admin/trips/${tripC.id}/itinerary`, { dayNumber: 1, title: "Arrive in Jaipur" }, withKey(PORTAL_SECRET));
     assert.equal(added.status, 201);

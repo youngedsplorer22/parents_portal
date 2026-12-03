@@ -41,9 +41,10 @@ const accepts = async (w, portal = TEMPLATE) => {
     return false;
   }
 };
-const publicPageOpen = async (w) => {
+// Asked as the portal of these trips (domestic_none): only the trip bound to a portal has a page for it.
+const publicPageOpen = async (w, portal = "domestic_none") => {
   try {
-    return (await catalog.resolvePublicTrip(w, "203.0.113.9")).registrationOpen;
+    return (await catalog.resolvePublicTrip(w, "203.0.113.9", { portal })).registrationOpen;
   } catch (err) {
     assert.equal(err.code, "TRIP_NOT_FOUND", "the only reason a page is missing is that it is off");
     return "page not available";
@@ -99,7 +100,8 @@ describe("switching a portal from school A to school B", () => {
     await schoolAIsLive();
     await run("trip:open", words(B));
     assert.equal(await accepts(B), false);
-    assert.equal(await publicPageOpen(B), false, "its page says registration is closed");
+    assert.equal(await publicPageOpen(B), "page not available", "not the bound trip: the generic page-not-available answer");
+    assert.equal(await publicPageOpen(A), true, "the bound trip's page is open");
     assert.equal(await accepts(A), true, "A is unaffected until the portal moves");
     await run("portal:bind", words(B));
     assert.equal(await accepts(B), true, "the moment the bind commits, B (already open) accepts");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { safeDetails } from "../src/modules/staff/audit.js";
-import { STAFF_PASSWORD, startApp } from "./harness.js";
+import { startApp } from "./harness.js";
 import { createTestPool, resetTables } from "./helpers.js";
 
 const pool = createTestPool();

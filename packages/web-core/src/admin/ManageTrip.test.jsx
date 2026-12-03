@@ -74,7 +74,7 @@ describe("Manage trip page", () => {
     salesWorld();
     at("/sales/manage");
     await screen.findByRole("heading", { name: "Manage trip" });
-    const tabs = screen.getAllByRole("button").filter((b) => ["School logo", "Itinerary", "Insurance", "Transport"].includes(b.textContent.trim()));
+    const tabs = screen.getAllByRole("button").filter((b) => ["School logo", "Itinerary", "Insurance", "Train / Flight Tickets"].includes(b.textContent.trim()));
     expect(tabs).toHaveLength(4);
   });
 

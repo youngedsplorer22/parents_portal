@@ -220,18 +220,13 @@ deactivated account cannot sign in.
   VALUES ('person@company.com', 'Full Name', 'sales');` (lower-case email; `role` is `admin` or `sales`). Direct SQL writes
   no audit entry and does not end sessions when you deactivate; the screen and the command line do both.
 
-**First-time setup and forgot-password** are one flow (`/admin/login` -> "First time or forgot your password?"), built on the
-email code module with its own purpose `staff_password` (a parent's code can never work here, and the generic
-`/api/email-otp` routes refuse it): email -> 6-digit code (5 minutes, 5 attempts, 30 s resend, hourly caps) -> new password
-twice. Only the mailbox owner can finish it. The public answers are identical for every email (staff, pending, deactivated,
-parent or unknown), and only an existing, non-deactivated account is ever emailed. Finishing ends all that account's sessions and
-does **not** sign anyone in; a "password was set/changed" notice is emailed. The code email says whether the person is
-setting or resetting a password.
+**Sales sign in with an emailed code only; there is no Sales password** (no setup, reset or change-password flow). The code has
+its own purpose `staff_login` (a parent's code can never work here, and the generic `/api/email-otp` routes refuse it): email ->
+6-digit code (5 attempts, resend cooldown, hourly caps) -> signed in. The public answers are identical for every email (Sales,
+deactivated, parent or unknown): a code is stored for any address, so wrong guesses are counted and locked out the same way, but it
+is only emailed to an active Sales account. Routes: `POST /api/admin/auth/otp/send`, `/otp/resend`, `/otp/login`.
 
-**Change password** (signed in, `/admin/password`): needs the current password (wrong guesses count toward the same lock-out
-as sign-in), keeps this session and ends the others.
-
-- Staff sign in with **email and password** only. No Microsoft sign-in and no second factor in this phase.
+- Staff sign in with an **emailed one-time code** only (no password). No Microsoft sign-in in this phase.
 - Roles come from PostgreSQL on every request (`sales`: schools, trips and their public pages; `admin`: everything, plus staff
   management and the audit log). The server enforces this on every route; a test lists every admin route and fails if one is not
   classified.

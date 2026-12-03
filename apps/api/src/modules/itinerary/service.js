@@ -149,10 +149,11 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
                        'day_number',          $3::int,
                        'position',            $4::int,
                        'title',               $5::text,
-                       'details',             $6::text,
                        'updated_by_login_id', $7::text,
                        'updated_at',          clock_timestamp()
                      ))
+                  -- details may be cleared (set to null), so it is applied on its own, only when the request names it
+                  || CASE WHEN $8::boolean THEN jsonb_build_object('details', $6::text) ELSE '{}'::jsonb END
                 ELSE item
                 END
               )
@@ -165,7 +166,7 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
         [tripId, itemId,
          patch.dayNumber ?? null, patch.position ?? null,
          patch.title ?? null, patch.details !== undefined ? (patch.details ?? null) : null,
-         actor.id],
+         actor.id, patch.details !== undefined],
       );
       if (!rows[0]) throw notFoundError();
       const updated = (rows[0].itinerary ?? []).find((item) => item.id === itemId);

@@ -1,4 +1,4 @@
-// Client for the Sales staff API under /api/admin (sign-in, password, itinerary, trip documents and school logo). Identity is the staff member's own HttpOnly cookie, which this
+// Client for the Sales staff API under /api/admin (emailed-code sign-in, itinerary, trip documents and school logo). Identity is the staff member's own HttpOnly cookie, which this
 // code can't read. Nothing here logs or stores request or response bodies.
 import { ApiError, deleteJson, getJson, patchJson, postJson, rawRequest, serverBusyMessage } from "../api/http.js";
 
@@ -10,8 +10,22 @@ function requireStaff(data) {
   return { email: s.email, name: s.name ?? "", role: s.role };
 }
 
-export const staffLogin = async (email, password, { signal } = {}) =>
-  requireStaff(await postJson(`${A}/auth/login`, { email: String(email).trim().toLowerCase(), password }, signal));
+const normalize = (email) => String(email).trim().toLowerCase();
+/** Step 1: asks for a sign-in code. The answer is the same whether or not the address is a Sales account. */
+export async function sendStaffLoginCode(email, { signal } = {}) {
+  const data = await postJson(`${A}/auth/otp/send`, { email: normalize(email) }, signal);
+  if (typeof data?.expiresInSeconds !== "number") throw new ApiError("SERVER_ERROR");
+  return { expiresInSeconds: data.expiresInSeconds, resendAvailableInSeconds: data.resendAvailableInSeconds ?? 0 };
+}
+/** "Send a new code": the pending code stops working and a new one is sent (the same answer for every address). */
+export async function resendStaffLoginCode(email, { signal } = {}) {
+  const data = await postJson(`${A}/auth/otp/resend`, { email: normalize(email) }, signal);
+  if (typeof data?.expiresInSeconds !== "number") throw new ApiError("SERVER_ERROR");
+  return { expiresInSeconds: data.expiresInSeconds, resendAvailableInSeconds: data.resendAvailableInSeconds ?? 0 };
+}
+/** Step 2: the 6-digit code from the email. On success the server sets the staff cookies; nothing secret is kept here. */
+export const staffLoginWithCode = async (email, code, { signal } = {}) =>
+  requireStaff(await postJson(`${A}/auth/otp/login`, { email: normalize(email), code: String(code).trim() }, signal));
 export const staffLogout = async ({ signal } = {}) => {
   await postJson(`${A}/auth/logout`, undefined, signal);
 };
@@ -57,7 +71,17 @@ export const uploadSchoolLogo = (tripId, bytes, mimeType, { signal } = {}) =>
 export function adminErrorMessage(err) {
   switch (err?.code) {
     case "INVALID_CREDENTIALS":
-      return "The email or password is incorrect.";
+      return "That code didn't work. Check the code, or ask for a new one.";
+    case "INVALID_CODE":
+      return "That code is incorrect.";
+    case "OTP_EXPIRED":
+      return "This code has expired. Ask for a new one.";
+    case "OTP_NOT_FOUND":
+      return "No code is waiting for this email. Ask for a new one.";
+    case "TOO_MANY_ATTEMPTS":
+      return "Too many incorrect codes. Ask for a new one.";
+    case "RESEND_COOLDOWN":
+      return typeof err.details?.retryAfterSeconds === "number" ? `Please wait ${err.details.retryAfterSeconds}s before asking for a new code.` : "Please wait a moment before asking for a new code.";
     case "RATE_LIMITED":
       return "Too many attempts. Please wait a while and try again.";
     case "UNAUTHENTICATED":
@@ -68,10 +92,6 @@ export function adminErrorMessage(err) {
       return "This request was blocked. Reload the page and try again.";
     case "NOT_FOUND":
       return "That item no longer exists.";
-    case "CURRENT_PASSWORD_INCORRECT":
-      return "The current password is incorrect.";
-    case "VERIFICATION_REQUIRED":
-      return "Your verification has expired or was already used. Please start again to get a new code.";
     case "STAFF_EXISTS":
       return "A staff account with that email already exists.";
     case "STAFF_PROTECTED":
@@ -121,36 +141,4 @@ export function adminErrorMessage(err) {
     default:
       return "Something went wrong. Please try again.";
   }
-}
-
-// ---- Staff passwords: first-time setup / forgot password (public) and change (signed in) ----
-// The verification token and passwords are passed in for ONE request body each and never logged or stored here.
-const P = `${A}/auth/password`;
-const normalize = (email) => String(email).trim().toLowerCase();
-
-function requireChallenge(data) {
-  if (!Number.isFinite(data.expiresInSeconds) || !Number.isFinite(data.resendAvailableInSeconds)) throw new ApiError("SERVER_ERROR");
-  return data;
-}
-/** Same answer for every email, so nothing here can tell whether an address is staff. */
-export const requestStaffPasswordCode = async (email, { signal } = {}) =>
-  requireChallenge(await postJson(`${P}/request`, { email: normalize(email) }, signal));
-export const resendStaffPasswordCode = async (email, { signal } = {}) =>
-  requireChallenge(await postJson(`${P}/resend`, { email: normalize(email) }, signal));
-/** -> { verificationToken, verificationTokenExpiresInSeconds } (kept in memory by the caller only; same shape as the parents' client) */
-export async function verifyStaffPasswordCode(email, code, { signal } = {}) {
-  const data = await postJson(`${P}/verify`, { email: normalize(email), code }, signal);
-  if (data.verified !== true || typeof data.verificationToken !== "string" || data.verificationToken === "") throw new ApiError("SERVER_ERROR");
-  return { verificationToken: data.verificationToken, verificationTokenExpiresInSeconds: Number(data.verificationTokenExpiresInSeconds) || 0 };
-}
-/** Resolves to { firstTime } only when the server confirms. It does not sign anyone in. */
-export async function confirmStaffPassword({ email, verificationToken, password, confirmPassword }, { signal } = {}) {
-  const data = await postJson(`${P}/confirm`, { email: normalize(email), verificationToken, password, confirmPassword }, signal);
-  if (data.passwordSet !== true) throw new ApiError("SERVER_ERROR");
-  return { firstTime: data.firstTime === true };
-}
-/** Signed in: needs the current password. Other sessions are ended by the server; this one stays. */
-export async function changeStaffPassword({ currentPassword, password, confirmPassword }, { signal } = {}) {
-  const data = await postJson(P, { currentPassword, password, confirmPassword }, signal);
-  if (data.passwordChanged !== true) throw new ApiError("SERVER_ERROR");
 }

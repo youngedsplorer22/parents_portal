@@ -118,7 +118,8 @@ describe("the same student takes part again next year", () => {
     const state = await h.api.get("/api/onboarding", { cookie });
     assert.equal(state.body.trip.title, "Japan");
     assert.equal(state.body.trip.tourType, "international");
-    assert.equal(state.body.form, null, "a fresh form for the new trip");
+    assert.equal(state.body.form.status, "draft", "a fresh, blank form for the new trip (the enrolment creates it)");
+    assert.deepEqual(state.body.form.data, {});
 
     const thisYear = await submitForm(cookie, "international");
     assert.equal(thisYear.tourType, "international");
@@ -141,7 +142,7 @@ describe("the same student takes part again next year", () => {
     const other = await signUpVia("other@example.com", y2.token);
 
     const mine = (await h.api.get("/api/enrolments", { cookie })).body.enrolments;
-    assert.deepEqual(mine.map((e) => [e.academicYear, e.title, e.form?.status ?? null]), [["2026-27", "Shimla", null], ["2025-26", "Jaipur", "submitted"]]);
+    assert.deepEqual(mine.map((e) => [e.academicYear, e.title, e.form?.status ?? null]), [["2026-27", "Shimla", "draft"], ["2025-26", "Jaipur", "submitted"]]);
     const theirs = (await h.api.get("/api/enrolments", { cookie: other.cookie })).body.enrolments;
     assert.deepEqual(theirs.map((e) => e.title), ["Shimla"]);
     const text = JSON.stringify(mine);
@@ -166,7 +167,8 @@ describe("the same student takes part again next year", () => {
     const t = await openTrip({ tourType: "domestic" });
     assert.equal((await enrol(cookie, t.token)).status, 201);
     const state = await h.api.get("/api/onboarding", { cookie });
-    assert.equal(state.body.form, null);
+    assert.equal(state.body.form.status, "draft");
+    assert.deepEqual(state.body.form.data, {});
     assert.equal(state.body.trip.tourType, "domestic");
     await submitForm(cookie, "domestic");
     const forms = (await pool.query("SELECT * FROM onboarding_details ORDER BY created_at")).rows;

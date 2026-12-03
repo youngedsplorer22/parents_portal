@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { ConfigError, loadConfig } from "../src/config.js";
-import { startApp } from "./harness.js";
+import { startApp, submitEnrolment } from "./harness.js";
 import { createTestPool, registrationFields, resetTables, slugsOf } from "./helpers.js";
 
 // The backend knows WHICH public portal a registration came from, from a secret that portal's web server adds (never from the
@@ -109,6 +109,8 @@ describe("PORTAL_BINDING_REQUIRED=true: only the right portal, only its bound tr
     assert.equal((await h.api.get("/api/enrolments", { cookie })).status, 200);
     assert.equal((await h.api.get("/api/onboarding", { cookie })).status, 200);
     const mine = (await h.api.get("/api/enrolments", { cookie })).body.enrolments[0].id;
+    assert.equal((await h.api.get(`/api/enrolments/${mine}/itinerary`, { cookie })).status, 404, "not before the form is submitted");
+    await submitEnrolment(h, { cookie, enrolmentId: mine });
     assert.equal((await h.api.get(`/api/enrolments/${mine}/itinerary`, { cookie })).status, 200);
     const login = await h.logIn("j@example.com");
     assert.equal(login.res.status, 200);

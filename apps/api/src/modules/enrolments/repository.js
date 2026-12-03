@@ -29,7 +29,8 @@ export async function insertEnrolment(q, { registrationId, tripId, participantRo
   return { id: existing.rows[0]?.id ?? null, created: false };
 }
 
-/** A person's trips, newest first, with the state of the form for each. Own rows only. */
+/** A person's trips, newest first, with the state of the form for each. Own rows only, and only trips that are still active:
+ *  a closed trip gives its parents no access to anything of it (itinerary, documents, form, PDF), so it is not listed. */
 export async function listForRegistration(q, registrationId) {
   const { rows } = await q.query(
     `SELECT od.id, od.registered_at AS created_at, sd.trip_title AS title, sd.destination, sd.tour_type, sd.academic_year, sd.payment_mode,
@@ -39,7 +40,7 @@ export async function listForRegistration(q, registrationId) {
             od.status AS form_status, od.progress_percent, od.submitted_at
        FROM onboarding_details od
        JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
-      WHERE od.login_id = $1 AND od.school_key IS NOT NULL
+      WHERE od.login_id = $1 AND od.school_key IS NOT NULL AND sd.status = 'active'
       ORDER BY od.registered_at DESC, od.id DESC`,
     [registrationId],
   );
@@ -58,7 +59,7 @@ export async function findLegacyForm(q, registrationId) {
 }
 
 /**
- * Trip documents of one type for one of the caller's own enrolments. Returns { tripId, documents: rows } or null when the
+ * Trip documents of one type for one of the caller's own enrolments, only while the trip is active (closed trip: null) AND the parent's own form is submitted (draft: null). Returns { tripId, documents: rows } or null when the
  * enrolment is not the caller's. The document type is validated by the caller; the tripId is resolved from the enrolment
  * so the client never names a trip directly (cross-trip access is impossible).
  */
@@ -67,7 +68,7 @@ export async function listDocumentsForEnrolment(q, registrationId, enrolmentId, 
   const { rows: owned } = await q.query(
     `SELECT sd.id AS trip_id, sd.documents FROM onboarding_details od
        JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
-      WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL`,
+      WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL AND sd.status = 'active' AND od.status = 'submitted'`,
     [enrolmentId, registrationId],
   );
   if (!owned[0]) return null;
@@ -76,7 +77,7 @@ export async function listDocumentsForEnrolment(q, registrationId, enrolmentId, 
 }
 
 /**
- * Fetches the Drive download info for a specific document that belongs to one of the caller's own enrolments.
+ * Fetches the Drive download info for a specific document that belongs to one of the caller's own enrolments (submitted form only).
  * Both the enrolment ownership AND the document's trip membership are checked in a single join — the client
  * never supplies a tripId, so they cannot swap it for another trip's document.
  */
@@ -84,7 +85,7 @@ export async function getDocumentForDownload(q, registrationId, enrolmentId, doc
   const { rows: owned } = await q.query(
     `SELECT sd.documents FROM onboarding_details od
        JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
-      WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL`,
+      WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL AND sd.status = 'active' AND od.status = 'submitted'`,
     [enrolmentId, registrationId],
   );
   if (!owned[0]) return null;
@@ -94,7 +95,7 @@ export async function getDocumentForDownload(q, registrationId, enrolmentId, doc
 }
 
 /**
- * The itinerary of the trip of ONE of the caller's own enrolments, or null when that enrolment is not the caller's (or does not
+ * The itinerary of the trip of ONE of the caller's own enrolments (only once that form is submitted), or null when that enrolment is not the caller's (or does not
  * exist). The trip is found from the enrolment, never from anything the client names, so nobody can read another trip's or
  * another person's itinerary. It is read-only here.
  */
@@ -102,7 +103,7 @@ export async function itineraryForEnrolment(q, registrationId, enrolmentId) {
   const { rows: owned } = await q.query(
     `SELECT sd.trip_title AS title, sd.destination, sd.itinerary FROM onboarding_details od
        JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
-      WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL`,
+      WHERE od.id = $1 AND od.login_id = $2 AND od.school_key IS NOT NULL AND sd.status = 'active' AND od.status = 'submitted'`,
     [enrolmentId, registrationId],
   );
   if (!owned[0]) return null;

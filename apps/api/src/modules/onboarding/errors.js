@@ -3,6 +3,10 @@ import { AppError } from "../email-otp/errors.js";
 export const versionConflictError = (currentVersion) =>
   new AppError(409, "VERSION_CONFLICT", "This form was changed somewhere else. Reload to see the latest version.", { currentVersion });
 
+/** The registration belongs to a trip that is closed (or archived): parents have no access to anything of it. */
+export const tripClosedError = () =>
+  new AppError(403, "TRIP_CLOSED", "This trip is closed. Registration details and documents are no longer available here.");
+
 export const formSubmittedError = () =>
   new AppError(409, "FORM_SUBMITTED", "This form has already been submitted and can no longer be changed.");
 

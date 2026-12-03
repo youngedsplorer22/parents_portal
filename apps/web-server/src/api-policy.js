@@ -3,13 +3,13 @@
 // answered here with a plain 404 and never reaches the API.
 //
 //   "public"  the four registration portals: the parent calls (join page, registration, emailed codes, sign-in, enrolment,
-//             the registration form, its PDF, live location, school logos) PLUS the Sales staff calls (sign-in, password
-//             setup/reset, itinerary). The Sales UI ships in every public portal build (vite-config.js __HAS_STAFF__=true),
+//             the registration form, its PDF, live location, school logos) PLUS the Sales staff calls (emailed-code sign-in,
+//             itinerary, trip documents). The Sales UI ships in every public portal build (vite-config.js __HAS_STAFF__=true),
 //             so the staff API routes must be reachable from the public portal's own host.
 //   "staff"   a dedicated Sales-only build (PORTAL_ROLE=staff): exactly the same Sales routes, no parent routes.
 //
 // The API still checks every permission itself (sessions, ownership, portal key, Sales assignment). For the Sales routes in
-// the public policy the API's own auth is the only wall; the proxy no longer provides a second one for those 13 paths.
+// the public policy the API's own auth is the only wall; the proxy no longer provides a second one for those paths.
 // /api/mobile/* and all developer-only admin paths (/api/admin/schools, /api/admin/trips, /api/admin/staff, etc.) remain
 // blocked on both portals.
 //
@@ -72,17 +72,14 @@ const POLICIES = {
     // Parent-facing trip document access. The tripId is resolved by the API from the enrolment; parents never name a trip.
     rule("GET", `/api/enrolments/${UUID}/documents`, { type: /^(itinerary|insurance|transport)$/ }),
     rule("GET", `/api/enrolments/${UUID}/documents/${UUID}`),
-    // Sales staff UI ships in every public portal build (vite-config.js __HAS_STAFF__=true). These are the same 13 routes
+    // Sales staff UI ships in every public portal build (vite-config.js __HAS_STAFF__=true). These are the same routes
     // as the staff policy; the API enforces authorization on each one independently.
-    rule("POST", "/api/admin/auth/login", {}, 8 * KB),
+    rule("POST", "/api/admin/auth/otp/send", {}, 8 * KB),
+    rule("POST", "/api/admin/auth/otp/resend", {}, 8 * KB),
+    rule("POST", "/api/admin/auth/otp/login", {}, 8 * KB),
     rule("GET", "/api/admin/auth/session"),
     rule("POST", "/api/admin/auth/refresh", {}, 8 * KB),
     rule("POST", "/api/admin/auth/logout", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password/request", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password/resend", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password/verify", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password/confirm", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password", {}, 8 * KB),
     rule("GET", "/api/admin/itinerary/trips"),
     rule("GET", `/api/admin/trips/${UUID}/itinerary`),
     rule("POST", `/api/admin/trips/${UUID}/itinerary`, {}, 8 * KB),
@@ -96,15 +93,12 @@ const POLICIES = {
     rule("PUT", `/api/admin/trips/${UUID}/school-logo`, {}, 512 * KB),
   ],
   staff: [
-    rule("POST", "/api/admin/auth/login", {}, 8 * KB),
+    rule("POST", "/api/admin/auth/otp/send", {}, 8 * KB),
+    rule("POST", "/api/admin/auth/otp/resend", {}, 8 * KB),
+    rule("POST", "/api/admin/auth/otp/login", {}, 8 * KB),
     rule("GET", "/api/admin/auth/session"),
     rule("POST", "/api/admin/auth/refresh", {}, 8 * KB),
     rule("POST", "/api/admin/auth/logout", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password/request", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password/resend", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password/verify", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password/confirm", {}, 8 * KB),
-    rule("POST", "/api/admin/auth/password", {}, 8 * KB),
     rule("GET", "/api/admin/itinerary/trips"),
     rule("GET", `/api/admin/trips/${UUID}/itinerary`),
     rule("POST", `/api/admin/trips/${UUID}/itinerary`, {}, 8 * KB),

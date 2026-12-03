@@ -21,7 +21,7 @@ const areaOf = (url) => (url.startsWith("/api/admin/") ? "staff" : "parent");
 // A 401 from these means "not signed in yet" or "wrong credentials", never "access token expired".
 const NEVER_RENEW = [
   /^\/api\/auth\/(login|logout|refresh|password-reset)(\/|$|\?)/,
-  /^\/api\/admin\/auth\/(login|logout|refresh|password\/)/,
+  /^\/api\/admin\/auth\/(otp\/|logout|refresh)/,
   /^\/api\/email-otp\//,
   /^\/api\/registrations/,
   /^\/api\/join\//,

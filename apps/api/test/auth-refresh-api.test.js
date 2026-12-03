@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { setStaffDisabled } from "../src/modules/staff/provision.js";
-import { STAFF_PASSWORD, startApp, validAnswers } from "./harness.js";
+import { startApp, validAnswers } from "./harness.js";
 import { TEST_PASSWORD, createTestPool, registrationFields, resetTables } from "./helpers.js";
 
 // Access + refresh tokens over HTTP, for parents (/api/auth) and staff (/api/admin/auth). The browser only ever holds
@@ -258,7 +258,7 @@ describe("ending a parent sign-in", () => {
 describe("staff: separate cookies, stricter limits, the same rules", () => {
   async function staffSignIn(email = "sales@example.com", role = "sales") {
     await h.makeStaff({ email, role });
-    const res = await h.api.post("/api/admin/auth/login", { email, password: STAFF_PASSWORD });
+    const { res } = await h.staffSignIn(email); // Sales sign in with an emailed code only
     assert.equal(res.status, 200);
     return { res, ...pair(res, "pp_staff_access", "pp_staff_refresh") };
   }
@@ -306,14 +306,14 @@ describe("staff: separate cookies, stricter limits, the same rules", () => {
     assert.equal((await staffRefresh(s.refresh)).status, 401);
   });
 
-  it("changing the password keeps THIS sign-in (it can still refresh) and ends all others", async () => {
+  it("two sign-ins of the same person are independent: signing one out leaves the other able to refresh", async () => {
     const here = await staffSignIn();
-    const elsewhere = pair(await h.api.post("/api/admin/auth/login", { email: "sales@example.com", password: STAFF_PASSWORD }), "pp_staff_access", "pp_staff_refresh");
-    const change = await h.api.post("/api/admin/auth/password", { currentPassword: STAFF_PASSWORD, password: "changed-pass-4321", confirmPassword: "changed-pass-4321" }, { cookie: here.access });
-    assert.equal(change.status, 200);
-    assert.equal((await staffRefresh(here.refresh)).status, 200);
-    assert.equal((await staffRefresh(elsewhere.refresh)).status, 401);
-    assert.equal((await staffSession(elsewhere.access)).status, 401);
+    const elsewhere = pair((await h.staffSignIn("sales@example.com")).res, "pp_staff_access", "pp_staff_refresh");
+    await h.api.post("/api/admin/auth/logout", undefined, { cookie: both(here) });
+    assert.equal((await staffRefresh(here.refresh)).status, 401);
+    const renewed = await staffRefresh(elsewhere.refresh);
+    assert.equal(renewed.status, 200, "the other sign-in is untouched");
+    assert.equal((await staffSession(pair(renewed, "pp_staff_access", "pp_staff_refresh").access)).status, 200);
   });
 
   it("a replayed staff refresh token ends the sign-in and is written to the audit log", async () => {

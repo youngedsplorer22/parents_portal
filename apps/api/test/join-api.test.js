@@ -210,12 +210,12 @@ describe("GET /api/join/:school/:branch/:trip", () => {
     assert.deepEqual(res.body, GENERIC);
   });
 
-  it("a closed public trip shows the page with registration closed, and reopening reopens it", async () => {
+  it("a closed public trip is the same generic 404 as any other trip that is not available, and reopening shows it again", async () => {
     await publish();
     await activate("closed");
     const closed = await resolve();
-    assert.equal(closed.status, 200);
-    assert.equal(closed.body.registrationOpen, false);
+    assert.equal(closed.status, 404);
+    assert.deepEqual(closed.body, GENERIC);
     await activate("active");
     assert.equal((await resolve()).body.registrationOpen, true);
   });
@@ -380,5 +380,105 @@ describe("rate limit on public lookups", () => {
     // Rate limit is in-memory: no DB table persists lookups, so no address words can be stored.
     const { rows } = await pool.query("SELECT to_regclass('trip_link_lookups') AS t");
     assert.equal(rows[0].t, null, "lookups are in-memory only — no trip_link_lookups table");
+  });
+});
+
+describe("the lookup describes only the trip bound to the calling portal", () => {
+  const KEY_D = "domestic-free-portal-key-0123456789abcdefgh";
+  const KEY_I = "international-free-portal-key-0123456789abc";
+  const withKey = (k) => ({ headers: { "x-portal-key": k } });
+  let other; // a trip of the international template, bound to the other portal
+  const reopen = async (staff = {}) => {
+    await h.close();
+    h = await startApp({ db: pool, staff: { requireBinding: true, joinLookups: { windowSeconds: 60, max: 1000 }, ...staff }, portalSecrets: { domestic_none: KEY_D, international_none: KEY_I } });
+    admin = await h.staffUser({ email: "admin2@example.com", role: "admin" });
+  };
+  const setUp = async () => {
+    await reopen();
+    // trip is international + payment (international_payment): bind a free international trip and a free domestic one instead
+    const dom = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Delhi Trip", tourType: "domestic", paymentMode: "none", academicYear: "2027-28" })).body.trip;
+    other = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Tokyo Trip", tourType: "international", paymentMode: "none", academicYear: "2027-28" })).body.trip;
+    for (const t of [dom, other]) await publish(t);
+    assert.equal((await admin.as.put("/api/admin/portal-deployments/domestic_none", { tripId: dom.id })).status, 200);
+    assert.equal((await admin.as.put("/api/admin/portal-deployments/international_none", { tripId: other.id })).status, 200);
+    return dom;
+  };
+
+  it("the bound active trip is described to its own portal, exactly as before", async () => {
+    const dom = await setUp();
+    const res = await resolve(dom, withKey(KEY_D));
+    assert.equal(res.status, 200);
+    assert.deepEqual(Object.keys(res.body).sort(), ["registrationOpen", "school", "trip"]);
+    assert.equal(res.body.trip.title, "Delhi Trip");
+    assert.equal(res.body.registrationOpen, true);
+  });
+
+  it("another deployment's trip is the same generic 404 (nothing about its school, branch or trip), whichever portal asks", async () => {
+    const dom = await setUp();
+    for (const [t, key] of [[other, KEY_D], [dom, KEY_I]]) {
+      const res = await resolve(t, withKey(key));
+      assert.equal(res.status, 404);
+      assert.deepEqual(res.body, GENERIC);
+      assert.doesNotMatch(JSON.stringify(res.body), /Greenfield|Tokyo|Delhi|Japan/);
+    }
+  });
+
+  it("an unbound trip, a wrong key and no key at all are the same generic 404 (an unknown address looks identical)", async () => {
+    const dom = await setUp();
+    const unbound = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Old Trip", tourType: "domestic", paymentMode: "none", academicYear: "2026-27" })).body.trip;
+    await publish(unbound);
+    const answers = [
+      await resolve(unbound, withKey(KEY_D)),
+      await resolve(dom, withKey("wrong-key-0123456789abcdefghijklmnopqrstuv")),
+      await resolve(dom),
+      await resolveWords({ school: "no-such", branch: "main", trip: "trip" }, withKey(KEY_D)),
+    ];
+    for (const r of answers) {
+      assert.equal(r.status, 404);
+      assert.deepEqual(r.body, GENERIC);
+    }
+  });
+
+  it("a trip that is closed (or bound but made private) is the generic 404 even for its own portal", async () => {
+    const dom = await setUp();
+    await activate("closed", dom);
+    assert.equal((await resolve(dom, withKey(KEY_D))).status, 404);
+    await activate("active", dom);
+    assert.equal((await resolve(dom, withKey(KEY_D))).status, 200);
+    await setPublic(false, dom);
+    assert.equal((await resolve(dom, withKey(KEY_D))).status, 404);
+  });
+});
+
+describe("the lookup limiter does not grow without bound", () => {
+  const ping = (ip) => h.api.get("/api/join/a-school/main/a-trip", { headers: { "x-forwarded-for": ip } });
+  const startHops = async (joinLookups) => {
+    await h.close();
+    h = await startApp({ db: pool, trustProxyHops: 1, staff: { joinLookups } });
+  };
+
+  it("expired records are swept out: after the window passes only the new caller is tracked", async () => {
+    await startHops({ windowSeconds: 1, max: 30, maxTracked: 10000 });
+    for (let i = 1; i <= 20; i += 1) await ping(`203.0.113.${i}`);
+    assert.equal(h.services.catalog.trackedLookupAddresses(), 20);
+    await new Promise((r) => setTimeout(r, 1300));
+    await ping("198.51.100.1");
+    assert.equal(h.services.catalog.trackedLookupAddresses(), 1);
+  });
+
+  it("never tracks more than maxTracked addresses, however many call; the newest are kept", async () => {
+    await startHops({ windowSeconds: 60, max: 30, maxTracked: 5 });
+    for (let i = 1; i <= 50; i += 1) await ping(`203.0.113.${i}`);
+    assert.ok(h.services.catalog.trackedLookupAddresses() <= 5, String(h.services.catalog.trackedLookupAddresses()));
+    assert.equal((await ping("203.0.113.50")).status === 429, false, "a caller is still served");
+  });
+
+  it("the limit itself still holds: the next lookup over the allowance is 429 with a retry time", async () => {
+    await startHops({ windowSeconds: 60, max: 2, maxTracked: 100 });
+    await ping("203.0.113.9");
+    await ping("203.0.113.9");
+    const third = await ping("203.0.113.9");
+    assert.equal(third.status, 429);
+    assert.ok(third.body.error.retryAfterSeconds >= 1);
   });
 });

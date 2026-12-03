@@ -32,6 +32,8 @@ async function register(email) {
   const cookie = h.cookieOf(res);
   return { cookie, enrolmentId: (await h.api.get("/api/enrolments/resume", { cookie })).body.enrolmentId };
 }
+// The enrolment row IS the registration now (deleting it would delete the registration), so "start again" means a blank draft.
+const resetForm = () => pool.query("UPDATE onboarding_details SET data = '{}'::jsonb, current_section = NULL, progress_percent = 0, version = 1, status = 'draft' WHERE status = 'draft'");
 async function submitWith(over, who = parent) {
   const body = { tourType: "domestic", data: { ...validAnswers("domestic", "student"), ...over }, currentSection: null, version: null, enrolmentId: who.enrolmentId };
   const saved = await h.api.put("/api/onboarding", body, { cookie: who.cookie });
@@ -83,7 +85,7 @@ describe("hostile text in answers can't make the PDF do anything", () => {
     // A name with quotes and a fake filename is refused by the name rules at submission: no document exists for it.
     assert.equal((await submitWith({ fullName: 'Asha"; filename="evil.exe' })).status, 422);
     assert.equal((await pdfOf()).status, 409);
-    await pool.query("DELETE FROM onboarding_details");
+    await resetForm();
     assert.equal((await submitWith({ remark: "x\nSet-Cookie: pwned=1" })).status, 200);
     const res = await pdfOf();
     assert.match(res.headers.get("content-disposition"), /^attachment; filename="young-edsplorer-registration-YE-[0-9A-F]{8}\.pdf"$/);
@@ -138,7 +140,7 @@ describe("phone number attacks (registration and the form)", () => {
       const res = await h.api.post("/api/registrations", { ...registrationFields("x@example.com"), phone, verificationToken });
       assert.equal(res.status, 400, JSON.stringify(phone));
     }
-    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE email_normalized = 'x@example.com' AND role = 'parent'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE email_normalized = 'x@example.com' AND role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n, 0);
   });
 
   it("none of these gets through the form to submission, and whatever is stored is exactly 10 ASCII digits", async () => {
@@ -148,7 +150,7 @@ describe("phone number attacks (registration and the form)", () => {
       if (saved.status === 200) {
         const sub = await h.api.post("/api/onboarding/submit", { version: saved.body.form.version, enrolmentId: parent.enrolmentId, ...ACK }, { cookie: parent.cookie });
         assert.equal(sub.status, 422, JSON.stringify(phone));
-        await pool.query("DELETE FROM onboarding_details");
+        await resetForm();
       } else assert.equal(saved.status, 400, JSON.stringify(phone));
     }
     const sub = await submitWith({ phone: "9876543210" });

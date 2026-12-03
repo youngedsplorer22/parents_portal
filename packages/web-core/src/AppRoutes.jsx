@@ -19,7 +19,7 @@ const RetiredLink = HAS_PARENT ? lazy(() => import("./join/RetiredLink.jsx")) : 
 
 /**
  * The URL map: three separate experiences, coexisting on the same host in every public portal build.
- *   Sales portal    /sales/login, /sales/dashboard, /sales/itineraries[/:tripId], /sales/password   (sales accounts only;
+ *   Sales portal    /sales/login, /sales/dashboard, /sales/itineraries[/:tripId]   (sales accounts only;
  *                   itinerary only, and only for trips a developer assigned to them). There is no admin portal.
  *   Parent portal   /parent and /parent/login (register or log in), /parent/registrations/:id (one of their own),
  *                   /join/:school/:branch/:trip[/continue] (a trip's registration link, shared by Sales)

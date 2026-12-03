@@ -1,22 +1,17 @@
-// Local provisioning for staff accounts of the internal admin panel.
+// Local provisioning for Sales accounts.
 // There is deliberately NO HTTP endpoint for this. Run it on the machine that can reach the database:
 //
-//   npm run staff -- create sales         a Sales account with a password you type (local testing)
-//   npm run staff -- create sales --pending   a Sales account with NO password: the person sets their own at /sales/login
-//                                         ("First time or forgot your password?"). This is the normal way; `npm run ops --
-//                                         sales:allow` does the same with more checks. There is no admin account any more.
+//   npm run staff -- create sales         a Sales account for an exact email address (asks for the email and name)
 //   npm run staff -- disable <email>      disable an account and end its sessions
 //   npm run staff -- enable <email>
-//   npm run staff -- set-password <email> set a new password and end its sessions
 //
-// The password is typed at a hidden prompt (or piped in on stdin), twice. It is never accepted as a
-// command-line argument or an environment variable, so it can't end up in shell history or `ps`.
+// Sales have no password. They sign in on the portal with a one-time code sent to that email address, so nothing
+// secret is typed here, shared, or stored. `npm run ops -- sales:allow` does the same with more checks.
 // Uses DATABASE_URL from backend/.env (loaded by `npm run staff`); refuses non-local databases.
 import { createInterface } from "node:readline";
 import pg from "pg";
 import { assertLocalDatabaseUrl } from "../src/config.js";
-import { createPasswordHasher } from "../src/modules/auth/password.js";
-import { ProvisionError, ROLES, createStaff, setStaffDisabled, setStaffPassword } from "../src/modules/staff/provision.js";
+import { ProvisionError, ROLES, createStaff, setStaffDisabled } from "../src/modules/staff/provision.js";
 
 /** Prompts: hidden input on a terminal; otherwise one line per prompt from stdin (for piping). */
 export function createPrompter(input = process.stdin, output = process.stdout) {
@@ -38,51 +33,19 @@ export function createPrompter(input = process.stdin, output = process.stdout) {
     return nextLine();
   };
 
-  const askHidden = async (label) => {
-    if (!tty) return ask(label);
-    output.write(label);
-    return new Promise((resolve, reject) => {
-      let buffer = "";
-      input.setRawMode(true);
-      input.resume();
-      const onData = (chunk) => {
-        for (const ch of chunk.toString("utf8")) {
-          if (ch === "\u0003") { cleanup(); reject(new ProvisionError("Cancelled.")); return; }
-          if (ch === "\r" || ch === "\n") { cleanup(); output.write("\n"); resolve(buffer); return; }
-          if (ch === "\u007f" || ch === "\b") buffer = buffer.slice(0, -1);
-          else buffer += ch; // never echoed
-        }
-      };
-      const cleanup = () => { input.setRawMode(false); input.pause(); input.off("data", onData); };
-      input.on("data", onData);
-    });
-  };
-  return { ask, askHidden };
+  return { ask };
 }
 
-async function askNewPassword(prompt) {
-  const first = await prompt.askHidden("Password: ");
-  const second = await prompt.askHidden("Confirm password: ");
-  if (first !== second) throw new ProvisionError("The two passwords do not match.");
-  return first;
-}
-
-export async function run(argv, { db, prompt = createPrompter(), passwords = createPasswordHasher(), log = console.log } = {}) {
+export async function run(argv, { db, prompt = createPrompter(), log = console.log } = {}) {
   const [command, arg, ...rest] = argv;
   switch (command) {
     case "create": {
       const role = arg;
-      if (!ROLES.includes(role)) throw new ProvisionError(`Usage: create <${ROLES.join("|")}> [--pending]`);
+      if (!ROLES.includes(role)) throw new ProvisionError(`Usage: create <${ROLES.join("|")}>`);
       const email = (await prompt.ask("Email: ")).trim();
       const name = await prompt.ask("Name: ");
-      const pending = rest.includes("--pending");
-      const password = pending ? undefined : await askNewPassword(prompt);
-      const made = await createStaff(db, passwords, { email, name, role, password, pending });
-      log(
-        made.pending
-          ? `Created ${made.role} account for ${made.email} with no password yet. They set it at /sales/login ("First time or forgot your password?") with a code sent to that email.`
-          : `Created ${made.role} account for ${made.email}.`,
-      );
+      const made = await createStaff(db, { email, name, role });
+      log(`Created ${made.role} account for ${made.email}. They sign in on the portal with a code sent to that email.`);
       return;
     }
     case "disable":
@@ -92,15 +55,8 @@ export async function run(argv, { db, prompt = createPrompter(), passwords = cre
       log(`${done.disabled ? "Disabled" : "Enabled"} ${done.email}.`);
       return;
     }
-    case "set-password": {
-      if (!arg) throw new ProvisionError("Usage: set-password <email>");
-      const password = await askNewPassword(prompt);
-      const done = await setStaffPassword(db, passwords, { email: arg, password });
-      log(`Password changed for ${done.email}; its sessions were ended.`);
-      return;
-    }
     default:
-      throw new ProvisionError("Commands: create sales, disable <email>, enable <email>, set-password <email>");
+      throw new ProvisionError("Commands: create sales, disable <email>, enable <email>");
   }
 }
 

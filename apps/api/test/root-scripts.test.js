@@ -68,7 +68,7 @@ describe("Vite dev proxy", () => {
 
 describe("Railway config per service: the API serves no website, each portal serves its own", () => {
   const cfg = (name) => JSON.parse(read(`railway/${name}.json`));
-  const PORTALS = { "portal-domestic-paid": "public", "portal-domestic-free": "public", "portal-international-paid": "public", "portal-international-free": "public", "portal-staff": "staff" };
+  const PORTALS = { "portal-domestic-paid": "public", "portal-domestic-free": "public", "portal-international-paid": "public", "portal-international-free": "public" };
 
   it("the API service explicitly turns the frontend off and builds no frontend", () => {
     const api = cfg("api");
@@ -78,7 +78,7 @@ describe("Railway config per service: the API serves no website, each portal ser
     assert.ok(!/DATABASE_URL|SECRET|PASSWORD/i.test(read("railway/api.json")), "no secrets in the file");
   });
 
-  it("each of the five frontend services builds and serves its own folder through the web server, and never starts the API", () => {
+  it("each of the four frontend services builds and serves its own folder through the web server, and never starts the API", () => {
     for (const [name, role] of Object.entries(PORTALS)) {
       const c = cfg(name);
       assert.ok(c.build.buildCommand.includes(`npm run build -w @pp/${name}`), `${name} builds itself`);
@@ -87,7 +87,8 @@ describe("Railway config per service: the API serves no website, each portal ser
       assert.equal(c.deploy.healthcheckPath, "/healthz", name);
       assert.ok(!/DATABASE_URL|SECRET|PASSWORD/i.test(read(`railway/${name}.json`)), `no secrets in ${name}`);
     }
-    assert.deepEqual(Object.keys(PORTALS).length, 5);
+    assert.deepEqual(Object.keys(PORTALS).length, 4);
+    assert.ok(!existsSync(new URL("../../../railway/portal-staff.json", import.meta.url)), "the separate staff deployment is retired: Sales use the four public portals");
   });
 
   it("the only service whose start command is the API is the API service", () => {

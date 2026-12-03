@@ -18,8 +18,16 @@ export const DASHBOARD_SECTIONS = [
 
 export const DEFAULT_SECTION = DASHBOARD_SECTIONS[0].id;
 
-/** The section named by an address hash such as "#insurance". Anything else (including junk) is the first section. */
-export function sectionFromHash(hash) {
+/**
+ * The sections this parent sees. Payment Status is only for a paid trip (trip.payment.required, decided by the server from the
+ * trip); on a Free trip it is not listed and "#payment-status" opens the first section instead.
+ */
+export function visibleSections(trip) {
+  return DASHBOARD_SECTIONS.filter((s) => s.id !== "payment-status" || trip?.payment?.required === true);
+}
+
+/** The section named by an address hash such as "#insurance". Anything else (including junk, or a hidden section) is the first section. */
+export function sectionFromHash(hash, sections = DASHBOARD_SECTIONS) {
   const id = String(hash ?? "").replace(/^#/, "");
-  return DASHBOARD_SECTIONS.some((s) => s.id === id) ? id : DEFAULT_SECTION;
+  return sections.some((s) => s.id === id) ? id : DEFAULT_SECTION;
 }

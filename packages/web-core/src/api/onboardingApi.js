@@ -98,6 +98,8 @@ export function onboardingErrorMessage(err) {
       return "This form has already been submitted.";
     case "REGISTRATION_NOT_FOUND":
       return "That registration wasn't found in your account.";
+    case "TRIP_CLOSED":
+      return "This trip is closed, so its registration and documents are no longer available here. Please check with your school.";
     case "TOUR_FIXED_BY_TRIP":
       return "Your school's trip decides which form you fill in. Please reload the page.";
     case "NETWORK_ERROR":

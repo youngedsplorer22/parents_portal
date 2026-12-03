@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
-import { STAFF_PASSWORD, startApp } from "./harness.js";
+import { startApp } from "./harness.js";
 import { TEST_PASSWORD, createTestPool, registrationFields, resetTables } from "./helpers.js";
 
 // When the server already has as much password-hashing work as it can handle, every route that hashes answers at once
@@ -55,7 +55,7 @@ describe("parent password sign-in under load", () => {
     const res = await h.api.post("/api/auth/login/password", { email: EMAIL, password: TEST_PASSWORD });
     assert.ok(Date.now() - started < 2000, "refused straight away, not after waiting");
     assertBusy(res);
-    assert.equal((await pool.query("SELECT coalesce(jsonb_array_length(rate_limit_attempts), 0) AS n FROM login_details WHERE email_normalized = $1", [EMAIL])).rows[0]?.n ?? 0, 0, "a busy answer is not a sign-in attempt");
+    assert.equal((await pool.query("SELECT CASE WHEN jsonb_typeof(rate_limit_attempts) = 'array' THEN jsonb_array_length(rate_limit_attempts) ELSE 0 END AS n FROM login_details WHERE email_normalized = $1", [EMAIL])).rows[0]?.n ?? 0, 0, "a busy answer is not a sign-in attempt");
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = $1`, [EMAIL])).rows[0].n, 1, "only the sign-up session exists");
     drain();
     const ok = await h.api.post("/api/auth/login/password", { email: EMAIL, password: TEST_PASSWORD });
@@ -81,38 +81,12 @@ describe("parent password sign-in under load", () => {
   });
 });
 
-describe("staff sign-in and password changes under load", () => {
-  it("staff sign-in answers 503 and counts no attempt", async () => {
+describe("Sales sign-in does no password hashing, so a full hashing gate never blocks it", () => {
+  it("a Sales code sign-in works while the password-hashing gate is full", async () => {
     await h.makeStaff({ email: "admin@example.com", role: "sales" });
     fill();
-    assertBusy(await h.api.post("/api/admin/auth/login", { email: "admin@example.com", password: STAFF_PASSWORD }));
-    assert.equal((await pool.query("SELECT coalesce(jsonb_array_length(rate_limit_attempts), 0) AS n FROM login_details WHERE email_normalized = 'admin@example.com'")).rows[0]?.n ?? 0, 0, "staff busy answer is not a sign-in attempt");
-    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM login_details ld, jsonb_array_elements(ld.sessions) s WHERE ld.email_normalized = 'admin@example.com'`)).rows[0].n, 0);
+    assert.equal((await h.staffSignIn("admin@example.com")).res.status, 200);
     drain();
-    assert.equal((await h.api.post("/api/admin/auth/login", { email: "admin@example.com", password: STAFF_PASSWORD })).status, 200);
-  });
-
-  it("change-password answers 503 and leaves the old password in place", async () => {
-    const admin = await h.staffUser({ email: "admin@example.com", role: "sales" });
-    fill();
-    assertBusy(await admin.as.post("/api/admin/auth/password", { currentPassword: STAFF_PASSWORD, password: NEW_PASSWORD, confirmPassword: NEW_PASSWORD }));
-    drain();
-    assert.equal((await pool.query("SELECT coalesce(jsonb_array_length(rate_limit_attempts), 0) AS n FROM login_details WHERE email_normalized = 'admin@example.com'")).rows[0]?.n ?? 0, 0, "busy change-password leaves no attempt");
-    assert.equal((await h.staffSignIn("admin@example.com", STAFF_PASSWORD)).res.status, 200, "the old password still works");
-  });
-
-  it("first-time setup answers 503 without using up the emailed authorisation", async () => {
-    const admin = await h.staffUser({ email: "admin@example.com", role: "sales" });
-    await h.allowSales("sales@example.com", "Sam Sales");
-    h.clock.advance(31 * SEC);
-    assert.equal((await h.api.post("/api/admin/auth/password/request", { email: "sales@example.com" })).status, 200);
-    await new Promise((r) => setTimeout(r, 60));
-    const verified = await h.api.post("/api/admin/auth/password/verify", { email: "sales@example.com", code: h.sender.last().code });
-    const body = { email: "sales@example.com", verificationToken: verified.body.verificationToken, password: NEW_PASSWORD, confirmPassword: NEW_PASSWORD };
-    fill();
-    assertBusy(await h.api.post("/api/admin/auth/password/confirm", body));
-    drain();
-    assert.equal((await h.api.post("/api/admin/auth/password/confirm", body)).status, 200, "the same authorisation still works");
   });
 });
 

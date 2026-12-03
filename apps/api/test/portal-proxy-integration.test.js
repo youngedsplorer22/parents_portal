@@ -75,7 +75,14 @@ const register = async (site, email, trip, headers = {}) => {
   return site.post("/api/registrations", { ...registrationFields(email), verificationToken, publicTrip: slugsOf(trip) }, { headers });
 };
 const accounts = async () => (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n;
-const lastLookupIp = async () => (await pool.query("SELECT host(request_ip) AS ip FROM trip_link_lookups ORDER BY created_at DESC, id DESC LIMIT 1")).rows[0]?.ip ?? null;
+// The public trip lookup allows 30 requests a minute per address (in memory, nothing is stored). Counting 29 more from a known address
+// shows which address an earlier request was counted against: the 31st from that address is the one that is refused.
+const LOOKUP = "/api/join/some-school/main/some-trip";
+const usedAddress = async (site, firstHeaders, knownHeaders) => {
+  await site.get(LOOKUP, { headers: firstHeaders });
+  for (let i = 0; i < 29; i += 1) assert.notEqual((await site.get(LOOKUP, { headers: knownHeaders })).status, 429, `request ${i + 2} is within the allowance`);
+  return (await site.get(LOOKUP, { headers: knownHeaders })).status === 429;
+};
 
 describe("a parent's workflows still work through a public portal", () => {
   it("emailed code, registration, sign-in, session, the form, the PDF status and logout", async () => {
@@ -147,10 +154,21 @@ describe("portal identity end to end: the web server's own key, never the browse
   });
 });
 
+/** Sales sign in through a portal with the emailed code: ask for it, read it from the (captured) mail, send it back. */
+async function salesLoginVia(site, email) {
+  h.clock.advance(31_000);
+  const before = h.sender.sent.length;
+  const asked = await site.post("/api/admin/auth/otp/send", { email });
+  assert.equal(asked.status, 200, JSON.stringify(asked.body));
+  for (let i = 0; i < 25 && h.sender.sent.length === before; i++) await new Promise((r) => setTimeout(r, 10)); // delivery runs in the background
+  assert.equal(h.sender.sent.length, before + 1, "a code was emailed");
+  return site.post("/api/admin/auth/otp/login", { email, code: h.sender.last().code });
+}
+
 describe("Sales through the Sales portal", () => {
   it("signs in, reads the session and lists trips, with the Sales cookies passed through", async () => {
-    const { email, password } = await h.makeStaff({ email: "sales@example.com" });
-    const login = await staffSite.post("/api/admin/auth/login", { email, password });
+    const { email } = await h.makeStaff({ email: "sales@example.com" });
+    const login = await salesLoginVia(staffSite, email);
     assert.equal(login.status, 200, JSON.stringify(login.body));
     const cookie = login.setCookie.find((c) => c.startsWith("pp_staff_access=")).split(";")[0];
     assert.equal((await staffSite.get("/api/admin/auth/session", { cookie })).status, 200);
@@ -162,12 +180,12 @@ describe("Sales through the Sales portal", () => {
 
 describe("what a portal will not forward", () => {
   it("allowlisted Sales routes through a public portal reach the API; unallowlisted admin and parent routes remain blocked", async () => {
-    const { email, password } = await h.makeStaff({ email: "sales@example.com" });
+    const { email } = await h.makeStaff({ email: "sales@example.com" });
 
     // Allowlisted Sales routes reach the API through the public portal (staff UI ships in every public build)
-    const viaPublic = await publicSite.post("/api/admin/auth/login", { email, password });
-    assert.notEqual(viaPublic.status, 404, "POST /api/admin/auth/login is allowlisted for public portals");
-    assert.equal(viaPublic.status, 200, "valid credentials log the sales user in through the public portal");
+    const viaPublic = await salesLoginVia(publicSite, email);
+    assert.notEqual(viaPublic.status, 404, "POST /api/admin/auth/otp/login is allowlisted for public portals");
+    assert.equal(viaPublic.status, 200, "a valid emailed code logs the sales user in through the public portal");
     assert.ok(viaPublic.setCookie.some((c) => c.startsWith("pp_staff_access=")), "Sales session cookie is set through the public portal");
     const salesCookie = viaPublic.setCookie.find((c) => c.startsWith("pp_staff_access=")).split(";")[0];
     const trips = await publicSite.get("/api/admin/itinerary/trips", { cookie: salesCookie });
@@ -181,7 +199,12 @@ describe("what a portal will not forward", () => {
     assert.equal((await publicSite.post("/api/admin/schools", { name: "x" })).status, 404, "school create not in allowlist");
 
     // Wrong methods on allowlisted Sales routes are still blocked on the public portal
-    assert.equal((await publicSite.get("/api/admin/auth/login")).status, 404, "GET not allowed on POST-only login route");
+    assert.equal((await publicSite.get("/api/admin/auth/otp/login")).status, 404, "GET not allowed on POST-only login route");
+    // The retired Sales password routes are not forwarded by any portal
+    for (const path of ["/api/admin/auth/login", "/api/admin/auth/password", "/api/admin/auth/password/request", "/api/admin/auth/password/confirm"]) {
+      assert.equal((await publicSite.post(path, { email, password: "x" })).status, 404, `${path} on a public portal`);
+      assert.equal((await staffSite.post(path, { email, password: "x" })).status, 404, `${path} on the Sales portal`);
+    }
     assert.equal((await publicSite.post("/api/admin/auth/session", {})).status, 404, "POST not allowed on GET-only session route");
     assert.equal((await publicSite.get(`/api/admin/trips/${UUID}/itinerary/${UUID}`)).status, 404, "GET not allowed on PATCH-only itinerary item route");
 
@@ -233,15 +256,12 @@ describe("Manage Trip routes reach the API through both portals (regression: pro
 
 describe("the address the API ends up using", () => {
   it("is the one the edge reported (xff:1), however the browser dresses the request", async () => {
-    await publicSite.get("/api/join/some-school/main/some-trip", { headers: { "x-forwarded-for": "6.6.6.6, 203.0.113.9", "x-real-ip": "7.7.7.7", forwarded: "for=8.8.8.8", "x-forwarded-host": "evil.example" } });
-    assert.equal(await lastLookupIp(), "203.0.113.9");
+    const dressed = { "x-forwarded-for": "6.6.6.6, 203.0.113.9", "x-real-ip": "7.7.7.7", forwarded: "for=8.8.8.8", "x-forwarded-host": "evil.example" };
+    assert.equal(await usedAddress(publicSite, dressed, { "x-forwarded-for": "203.0.113.9" }), true, "counted against 203.0.113.9");
   });
 
   it("falls back to the connecting address when the edge reported nothing usable", async () => {
-    await publicSite.get("/api/join/some-school/main/some-trip", { headers: { "x-forwarded-for": "unknown" } });
-    assert.equal(await lastLookupIp(), "127.0.0.1");
-    await publicSite.get("/api/join/some-school/main/some-trip");
-    assert.equal(await lastLookupIp(), "127.0.0.1");
+    assert.equal(await usedAddress(publicSite, { "x-forwarded-for": "unknown" }, {}), true, "counted against the connecting address");
   });
 
   it("a forged x-portal-key from a browser changes nothing: the web server's own key is the one the API sees", async () => {
@@ -264,8 +284,9 @@ describe("the proxy's body limits are the API's own, byte for byte", () => {
     ["POST", "/api/registrations", 4 * KB, "public"],
     ["POST", "/api/auth/login", 4 * KB, "public"],
     ["POST", "/api/auth/password-reset/confirm", 4 * KB, "public"],
-    ["POST", "/api/admin/auth/login", 8 * KB, "staff"],
-    ["POST", "/api/admin/auth/password/request", 8 * KB, "staff"],
+    ["POST", "/api/admin/auth/otp/send", 8 * KB, "staff"],
+    ["POST", "/api/admin/auth/otp/login", 8 * KB, "staff"],
+    ["POST", "/api/admin/auth/otp/resend", 8 * KB, "staff"],
   ];
   for (const [method, target, limit, role] of unauthenticated) {
     it(`${method} ${target}: ${limit} bytes`, async () => {

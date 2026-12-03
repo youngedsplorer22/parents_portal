@@ -5,7 +5,8 @@ const clientIp = (req) => (req.ip && isIP(req.ip) ? req.ip : null);
 
 /**
  * Public. Mounted at /api/join. Nothing here identifies the caller: it only says whether a trip has a public
- * registration page, from the three address words /join/<school>/<branch>/<trip>. Rate limited per IP.
+ * registration page, from the three address words /join/<school>/<branch>/<trip>. Answers only for the active trip bound to the
+ * calling portal (anything else is the same generic 404). Rate limited per IP.
  */
 export function createJoinRouter({ catalog }) {
   const router = express.Router();
@@ -16,7 +17,7 @@ export function createJoinRouter({ catalog }) {
   });
   router.get("/:school/:branch/:trip", async (req, res) => {
     const { school, branch, trip } = req.params;
-    res.json(await catalog.resolvePublicTrip({ school, branch, trip }, clientIp(req)));
+    res.json(await catalog.resolvePublicTrip({ school, branch, trip }, clientIp(req), { portal: req.portal?.templateKey ?? null }));
   });
   return router;
 }

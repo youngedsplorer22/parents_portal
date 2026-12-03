@@ -318,7 +318,7 @@ describe("a public portal forwards only its own calls", () => {
   it("blocks every raw and encoded way around the list, before any URL parsing", async () => {
     const before = p.upstream.calls.length;
     for (const target of [
-      "/api/auth/../admin/auth/login", "/api/%2e%2e/admin/auth/login", "/api/auth/..%2fadmin/auth/login", "/api/auth%2f..%2fadmin", "/.%2e/api/admin/auth/login",
+      "/api/auth/../admin/auth/login", "/api/%2e%2e/admin/auth/login", "/api/auth/..%2fadmin/auth/login", "/api/auth%2f..%2fadmin", "/.%2e/api/admin/auth/otp/login",
       "//api/auth/login", "/api//auth/login", "/api/auth/login/", "/api\\auth\\login", "/api/auth/login;x=1", "/api/auth/login%00", "/api/%61uth/login",
       "/API/auth/login", "/Api/AUTH/login", "/%61pi/auth/login", "/%41PI/admin/auth/login", "/api%2fadmin%2fauth%2flogin", "/api/auth/login?x=1",
       `/api/onboarding?enrolment=${UUID}&enrolment=${UUID}`, `/api/onboarding?enrolment=${UUID}&x=1`, "/api/onboarding?enrolment=%31",
@@ -346,7 +346,7 @@ describe("a public portal forwards only its own calls", () => {
 
   it("forwards Sales calls (staff UI ships in every public portal build — HAS_STAFF=true)", async () => {
     for (const [method, target] of [
-      ["POST", "/api/admin/auth/login"], ["GET", "/api/admin/auth/session"],
+      ["POST", "/api/admin/auth/otp/login"], ["GET", "/api/admin/auth/session"],
       ["GET", "/api/admin/itinerary/trips"], ["POST", `/api/admin/trips/${UUID}/itinerary`],
       ["PATCH", `/api/admin/trips/${UUID}/itinerary/${UUID}`],
     ]) {
@@ -375,7 +375,7 @@ describe("the Sales portal forwards only the Sales calls", () => {
   after(() => p.close());
 
   it("forwards each Sales call, with no portal key and one address", async () => {
-    for (const [method, target] of [["POST", "/api/admin/auth/login"], ["GET", "/api/admin/auth/session"], ["GET", "/api/admin/itinerary/trips"], ["POST", `/api/admin/trips/${UUID}/itinerary`], ["PATCH", `/api/admin/trips/${UUID}/itinerary/${UUID}`]]) {
+    for (const [method, target] of [["POST", "/api/admin/auth/otp/login"], ["GET", "/api/admin/auth/session"], ["GET", "/api/admin/itinerary/trips"], ["POST", `/api/admin/trips/${UUID}/itinerary`], ["PATCH", `/api/admin/trips/${UUID}/itinerary/${UUID}`]]) {
       const res = await rawRequest(p.port, method, target, { headers: { "X-Forwarded-For": "6.6.6.6, 203.0.113.9", "X-Portal-Key": "forged" } });
       assert.equal(res.status, 200, `${method} ${target}`);
       const call = p.upstream.calls.at(-1);

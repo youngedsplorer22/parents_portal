@@ -53,13 +53,23 @@ describe("final submission body", () => {
   });
 });
 
+describe("a closed trip", () => {
+  it("TRIP_CLOSED says the trip is closed and its details and documents are no longer available, with fixed text", () => {
+    const msg = onboardingErrorMessage({ code: "TRIP_CLOSED", message: "server text" });
+    expect(msg).toMatch(/trip is closed/i);
+    expect(msg).toMatch(/no longer available/i);
+    expect(msg).not.toContain("server text");
+    expect(msg).not.toBe(onboardingErrorMessage({ code: "WHATEVER" }));
+  });
+});
+
 describe("helpers", () => {
   it("fieldErrorsFrom strips the data. prefix and keeps the first message per field", () => {
     expect(fieldErrorsFrom({ details: { fields: [{ path: "data.phone", message: "a" }, { path: "data.phone", message: "b" }, { path: "data.fullName", message: "c" }] } })).toEqual({ phone: "a", fullName: "c" });
     expect(fieldErrorsFrom({})).toEqual({});
   });
   it("error messages are fixed text, never the server's", () => {
-    for (const code of ["FORM_INCOMPLETE", "VERSION_CONFLICT", "FORM_SUBMITTED", "ALREADY_SUBMITTED", "NETWORK_ERROR", "UNAUTHENTICATED", "WHATEVER"]) {
+    for (const code of ["FORM_INCOMPLETE", "VERSION_CONFLICT", "FORM_SUBMITTED", "ALREADY_SUBMITTED", "NETWORK_ERROR", "UNAUTHENTICATED", "TRIP_CLOSED", "WHATEVER"]) {
       expect(onboardingErrorMessage({ code, message: "server text" })).not.toContain("server text");
     }
   });

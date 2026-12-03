@@ -16,8 +16,7 @@ const staffProtected = () =>
  * Sales accounts only, by design. Anything about the role other than "sales" is refused: an admin is
  * created and changed only with the command-line tool (backend/scripts/staff.js) or by IT in SQL.
  *
- * There is NO password here. The row is created "pending": its owner chooses the password
- * themselves by emailed code (password-service.js), so nobody else ever knows it. Any password
+ * There is NO password anywhere: Sales sign in with a code emailed to their address. Any password
  * field in the request is refused (the schema is strict).
  */
 export const staffCreateSchema = z
@@ -36,15 +35,14 @@ export const staffCreateSchema = z
 
 export const staffActiveSchema = z.strictObject({ active: z.boolean({ error: "Choose active or inactive." }) });
 
-// status: "inactive" (deactivated), "pending" (no password chosen yet) or "active". The hash itself is
-// never selected, only whether one exists.
-const COLUMNS = "id, email_normalized, first_name, last_name, role, disabled_at, created_at, (password_hash IS NULL) AS pending";
+// status: "inactive" (deactivated) or "active".
+const COLUMNS = "id, email_normalized, first_name, last_name, role, disabled_at, created_at";
 const view = (r) => ({
   id: r.id,
   email: r.email_normalized,
   name: `${r.first_name ?? ""} ${r.last_name ?? ""}`.trim() || r.email_normalized,
   role: r.role,
-  status: r.disabled_at !== null ? "inactive" : r.pending ? "pending" : "active",
+  status: r.disabled_at !== null ? "inactive" : "active",
   createdAt: r.created_at,
 });
 

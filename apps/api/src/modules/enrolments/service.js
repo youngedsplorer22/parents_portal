@@ -66,7 +66,7 @@ export function createEnrolmentService({ db, catalog, drive = null }) {
     return { status: "several" };
   }
 
-  /** The itinerary of one of the caller's own registrations: read-only, whatever the trip's status (a closed trip keeps it). */
+  /** The itinerary of one of the caller's own registrations: read-only, and only once that parent's form is submitted and while the trip is active (a closed trip keeps it stored but shows it to no parent). */
   async function itinerary(auth, enrolmentId) {
     if (typeof enrolmentId !== "string" || !UUID.test(enrolmentId)) throw new AppError(404, "NOT_FOUND", "Not found.");
     const found = await repo.itineraryForEnrolment(db, auth.registrationId, enrolmentId);
