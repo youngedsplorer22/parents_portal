@@ -24,8 +24,10 @@ export const PURPOSE = "password_reset";
 export function createPasswordResetService({ db, emailOtp, passwords, sender, logger = console, loginConfig }) {
   const throttle = createLoginThrottle({ db, config: loginConfig });
 
+  // A parent account is a verified one. An unverified row is only the stub an earlier OTP send leaves behind (see
+  // email-otp/repository.js insertOtp): it is not an account, so it is treated exactly like an unknown email.
   async function hasAccount(email) {
-    const { rowCount } = await db.query("SELECT 1 FROM login_details WHERE email_normalized = $1 AND role = 'parent' AND disabled_at IS NULL", [email]);
+    const { rowCount } = await db.query("SELECT 1 FROM login_details WHERE email_normalized = $1 AND role = 'parent' AND email_verified_at IS NOT NULL AND disabled_at IS NULL", [email]);
     return rowCount > 0;
   }
   const deliveryFor = async (email) => ((await hasAccount(email)) ? "background" : "none");
@@ -62,7 +64,7 @@ export function createPasswordResetService({ db, emailOtp, passwords, sender, lo
 
       const token = await emailOtp.consumeVerificationTokenIn(client, { email, purpose: PURPOSE, token: verificationToken });
       if (!token) throw verificationRequiredError();
-      const { rows } = await client.query("SELECT id FROM login_details WHERE email_normalized = $1 AND role = 'parent'", [email]);
+      const { rows } = await client.query("SELECT id FROM login_details WHERE email_normalized = $1 AND role = 'parent' AND email_verified_at IS NOT NULL", [email]);
       if (!rows[0]) throw verificationRequiredError();
       const loginId = rows[0].id;
 

@@ -159,6 +159,80 @@ describe("the public response never reveals whether an account exists", () => {
   });
 });
 
+describe("an unverified parent stub (left by an abandoned sign-up) is not an account", () => {
+  const STUB = "stub@example.com";
+  const resetMail = () => h.sender.sent.filter((m) => m.purpose === "password_reset");
+  /** What an OTP send for a new email leaves behind: a parent row with placeholder names and no verified email. */
+  async function makeStub() {
+    assert.equal((await h.api.post("/api/email-otp/send", { email: STUB, purpose: "registration" })).status, 200);
+    const [row] = (await pool.query("SELECT role, first_name, email_verified_at, password_hash FROM login_details WHERE email_normalized = $1", [STUB])).rows;
+    assert.deepEqual({ role: row.role, first: row.first_name, verified: row.email_verified_at, hash: row.password_hash }, { role: "parent", first: "-", verified: null, hash: null });
+    h.sender.sent.length = 0;
+  }
+  beforeEach(async () => {
+    await h.signUp(EMAIL);
+    await makeStub();
+  });
+
+  it("request: a stub, an unknown email and a real account get the same status, body and headers; only the real account is emailed", async () => {
+    const known = await requestReset(EMAIL);
+    const stub = await requestReset(STUB);
+    const unknown = await requestReset(UNKNOWN);
+    for (const other of [stub, unknown]) {
+      assert.equal(other.status, known.status);
+      assert.deepEqual(other.body, known.body);
+      assert.deepEqual(other.setCookie, []);
+      assert.equal(other.headers.get("cache-control"), known.headers.get("cache-control"));
+    }
+    await new Promise((r) => setTimeout(r, 60)); // delivery is in the background
+    assert.deepEqual(resetMail().map((m) => m.email), [EMAIL]);
+  });
+
+  it("no reset email is sent to a stub, on request or on resend", async () => {
+    assert.equal((await requestReset(STUB)).status, 200);
+    h.clock.advance(31 * SEC);
+    assert.equal((await resendReset(STUB)).status, 200);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(resetMail().length, 0);
+  });
+
+  it("a stub's reset challenge behaves like an unknown email's: same answers, and its code can never be verified", async () => {
+    await requestReset(STUB);
+    await requestReset(UNKNOWN);
+    for (const guess of ["000000", "999999", "123456"]) {
+      const a = await verifyReset(STUB, guess);
+      const b = await verifyReset(UNKNOWN, guess);
+      assert.equal(a.status, 400, guess);
+      assert.equal(a.status, b.status, guess);
+      assert.deepEqual(a.body, b.body, guess);
+    }
+  });
+
+  it("confirm cannot set a password on a stub, answers like any refused token, and does not spend the token", async () => {
+    // Even with a real, verified reset authorisation for the stub's email (issued directly, since no mail would be sent),
+    // confirm must refuse: there is no account to change.
+    await h.services.emailOtp.send({ email: STUB, purpose: "password_reset" });
+    const { verificationToken } = await h.services.emailOtp.verify({ email: STUB, purpose: "password_reset", code: h.sender.last().code });
+    const res = await confirmReset(confirmBody(STUB, verificationToken));
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, "VERIFICATION_REQUIRED");
+    const [row] = (await pool.query("SELECT password_hash, pending_otp->'password_reset'->>'verification_token_consumed_at' AS consumed_at FROM login_details WHERE email_normalized = $1", [STUB])).rows;
+    assert.equal(row.password_hash, null, "no password was set on the stub");
+    assert.equal(row.consumed_at, null, "the refusal rolled the token spend back");
+    // The refusal is the same one an invented token gets.
+    const invented = await confirmReset(confirmBody(STUB, "x".repeat(43)));
+    assert.deepEqual(invented.body, res.body);
+  });
+
+  it("a verified parent can still reset the password: emailed, confirmed, new password works, old one does not", async () => {
+    const token = await resetToken(EMAIL);
+    assert.deepEqual(resetMail().map((m) => m.email), [EMAIL]);
+    assert.equal((await confirmReset(confirmBody(EMAIL, token))).status, 200);
+    assert.equal((await passwordLogin(EMAIL, NEW_PASSWORD)).status, 200);
+    assert.equal((await passwordLogin(EMAIL, TEST_PASSWORD)).status, 401);
+  });
+});
+
 describe("the generic email-otp routes cannot be used for password reset", () => {
   it("rejects the purpose on send, resend and verify", async () => {
     await h.signUp(EMAIL);
