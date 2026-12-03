@@ -57,6 +57,20 @@ describe("createStaff: controlled creation (Sales only)", () => {
     await refused(make({ password: undefined }), /password is required/i);
     assert.equal((await rows()).length, 0);
   });
+
+  it("single-word name: first_name and last_name both set to that word", async () => {
+    await make({ name: "Unassigned" });
+    const [row] = await rows();
+    assert.equal(row.first_name, "Unassigned");
+    assert.equal(row.last_name, "Unassigned");
+  });
+
+  it("multi-word name: first word is first_name, the rest is last_name", async () => {
+    await make({ name: "Sam Sales Rep" });
+    const [row] = await rows();
+    assert.equal(row.first_name, "Sam");
+    assert.equal(row.last_name, "Sales Rep");
+  });
 });
 
 describe("disable, enable, set-password", () => {

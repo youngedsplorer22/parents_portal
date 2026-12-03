@@ -27,7 +27,7 @@ function validate({ email, name, role, password }) {
 /** Splits a display name into first_name / last_name. */
 function splitName(name) {
   const [firstName, ...rest] = name.trim().split(/\s+/);
-  return { firstName, lastName: rest.join(" ") };
+  return { firstName, lastName: rest.join(" ") || firstName };
 }
 
 /** Revokes all active sessions for a login_details row (login_details.sessions JSONB). */

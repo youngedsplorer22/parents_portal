@@ -72,7 +72,7 @@ export function createStaffManagement({ db }) {
 
   async function createSales(actor, { email, name }) {
     const [firstName, ...rest] = name.trim().split(/\s+/);
-    const lastName = rest.join(" ");
+    const lastName = rest.join(" ") || firstName;
     return withTransaction(db, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('staff-provisioning', 0))");
       try {
