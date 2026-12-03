@@ -445,8 +445,18 @@ describe("Sales routes are forwarded by both portals; unrelated admin paths rema
       // Bad or missing type
       assert.equal(ok(role, "POST", `/api/admin/trips/${UUID}/documents?type=logo&name=x.pdf`).ok, false, `${role}: invalid type`);
       assert.equal(ok(role, "POST", `/api/admin/trips/${UUID}/documents?type=ITINERARY&name=x.pdf`).ok, false, `${role}: uppercase type`);
-      // Percent-encoded name (not allowed: % not in QUERY_ENTRY value charset)
-      assert.equal(ok(role, "POST", `/api/admin/trips/${UUID}/documents?type=itinerary&name=r%C3%A9sum%C3%A9.pdf`).ok, false, `${role}: percent-encoded name`);
+      // A real file name with spaces, brackets or accents arrives percent-escaped (URLSearchParams): "Itinerary (1).pdf", "résumé.pdf".
+      for (const n of ["Itinerary+%281%29.pdf", "r%C3%A9sum%C3%A9.pdf", "%E0%A4%AF%E0%A4%BE%E0%A4%A4%E0%A5%8D%E0%A4%B0%E0%A4%BE.pdf"]) {
+        const r = ok(role, "POST", `/api/admin/trips/${UUID}/documents?type=itinerary&name=${n}`);
+        assert.equal(r.ok, true, `${role}: escaped name ${n}`);
+        assert.equal(r.target, `/api/admin/trips/${UUID}/documents?type=itinerary&name=${n}`, "forwarded exactly as checked");
+      }
+      // ...but never an escaped control character, a bare or half escape, a raw bracket or anything else outside the character set.
+      for (const n of ["x%00.pdf", "x%0d%0a.pdf", "x%1f.pdf", "x%7f.pdf", "x%.pdf", "x%2.pdf", "x%zz.pdf", "x(1).pdf", "x/y.pdf", "x%0D.pdf"]) {
+        assert.equal(ok(role, "POST", `/api/admin/trips/${UUID}/documents?type=itinerary&name=${n}`).ok, false, `${role}: refused name ${n}`);
+      }
+      assert.equal(ok(role, "POST", `/api/admin/trips/${UUID}/documents?type=itinerary&name=${"%C3%A9".repeat(200)}`).ok, true, `${role}: 200 escaped letters`);
+      assert.equal(ok(role, "POST", `/api/admin/trips/${UUID}/documents?type=itinerary&name=${"a".repeat(1801)}`).ok, false, `${role}: too long`);
       // Unknown query key
       assert.equal(ok(role, "POST", `/api/admin/trips/${UUID}/documents?type=itinerary&name=x.pdf&x=1`).ok, false, `${role}: extra key`);
       // GET documents list must not accept query params

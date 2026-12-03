@@ -1,6 +1,6 @@
 import { withTransaction } from "../../db/transaction.js";
 import { createTokenSessions } from "../sessions/token-sessions.js";
-import { accountNotFoundError, invalidCredentialsError, refreshRaceError, unauthenticatedError, verificationRequiredError } from "./errors.js";
+import { accountNotFoundError, invalidCredentialsError, registrationRequiredError, refreshRaceError, unauthenticatedError, verificationRequiredError } from "./errors.js";
 import { createLoginThrottle } from "./login-throttle.js";
 import { createPasswordHasher } from "./password.js";
 
@@ -75,7 +75,32 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
     return { session: { sessionId: r.sessionId, access: r.access, refresh: r.refresh }, user };
   }
 
-  async function login({ email, verificationToken }) {
+  /**
+   * On a public portal (its secret proves which template it is), a sign-in must belong to someone registered for the trip bound to
+   * that portal and still active. The one exception is a sign-in that comes from that same trip's own registration link: the
+   * account then continues into that trip's enrolment. With no proven portal (tests, tools) nothing changes.
+   */
+  async function assertRegisteredForPortal(q, loginId, portal, publicTrip) {
+    if (!portal) return;
+    if (publicTrip) {
+      const { rows } = await q.query(
+        `SELECT 1 FROM school_details WHERE school_key = $1 AND branch_key = $2 AND trip_key = $3
+            AND is_deployed = true AND status = 'active' AND template_key = $4`,
+        [publicTrip.school, publicTrip.branch, publicTrip.trip, portal],
+      );
+      if (rows[0]) return;
+    }
+    const { rows } = await q.query(
+      `SELECT 1 FROM onboarding_details od
+         JOIN school_details sd ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
+        WHERE od.login_id = $1 AND sd.is_deployed = true AND sd.status = 'active' AND sd.template_key = $2
+        LIMIT 1`,
+      [loginId, portal],
+    );
+    if (!rows[0]) throw registrationRequiredError();
+  }
+
+  async function login({ email, verificationToken, portal = null, publicTrip }) {
     return withTransaction(db, async (client) => {
       const token = await emailOtp.consumeVerificationTokenIn(client, { email, purpose: PURPOSE, token: verificationToken });
       if (!token) throw verificationRequiredError();
@@ -93,6 +118,7 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
         [email],
       );
       if (!rows[0]) throw accountNotFoundError();
+      await assertRegisteredForPortal(client, rows[0].id, portal, publicTrip);
       const session = await createSessionIn(client, rows[0].id);
       return {
         session,
@@ -101,7 +127,7 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
     });
   }
 
-  async function passwordLogin({ email, password, ip, mobile = false }) {
+  async function passwordLogin({ email, password, ip, mobile = false, portal = null, publicTrip }) {
     const ticket = passwords.reserve();
     let account;
     try {
@@ -128,6 +154,7 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
     }
 
     return withTransaction(db, async (client) => {
+      await assertRegisteredForPortal(client, account.id, portal, publicTrip);
       await throttle.clearIn(client, email);
       const session = await (mobile ? mobileSessions : sessions).createIn(client, account.id);
       return { session, user: { email, firstName: account.first_name, lastName: account.last_name, role: displayRole(account.role) } };

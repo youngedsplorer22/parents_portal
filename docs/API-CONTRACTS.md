@@ -114,7 +114,7 @@ Each public portal's own web server adds a secret header `x-portal-key` to the `
 | `GET /api/enrolments/{enrolmentId}/itinerary` | The itinerary of the trip of one of the caller's OWN registrations: `{ trip: { title, destination }, items: [ { id, dayNumber, position, title, details, updatedAt } ] }`. Read-only, and still available after the trip is closed. Another person's id, an unknown or malformed id: `404 NOT_FOUND` with no data. |
 | `GET /api/onboarding` | The forms for the caller's role and the caller's saved form. |
 | `PUT /api/onboarding` | Save a draft: `{ tourType, data, currentSection, version, enrolmentId? }`. Partial answers are accepted (save and resume). |
-| `POST /api/onboarding/submit` | Submit. The server validates the whole saved form again; every required field must be present and valid. |
+| `POST /api/onboarding/submit` | Submit. The server validates the whole form again; every required field must be present and valid. The body may carry `data`, the answers exactly as shown on the review page: they are cleaned like a draft save, validated and stored in the same transaction as the submission (so an autosave that never arrived cannot make a filled field look missing). Without `data`, the saved draft is validated, as before. `version` must still match. |
 | `GET /api/onboarding/pdf/status`, `POST /api/onboarding/pdf/retry`, `GET /api/onboarding/pdf` | The registration PDF (generated and copied to the company Google Drive at submission) and its download. |
 
 A form in the response:

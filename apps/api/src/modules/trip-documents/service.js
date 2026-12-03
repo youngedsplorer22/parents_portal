@@ -38,7 +38,7 @@ const documentNotFoundError = () => new AppError(404, "DOCUMENT_NOT_FOUND", "Doc
  *   - With no verified portal (a direct API call): only trips explicitly assigned to the account (school_details.sales_assigned).
  * Drive: uses the same Google Drive account as registration PDFs, under a "Trip Documents" folder.
  */
-export function createTripDocumentsService({ db, drive, deploymentTemplateKey = null, rootName = "Young Edsplorer" }) {
+export function createTripDocumentsService({ db, drive, deploymentTemplateKey = null, rootName = "Young Edsplorer", logger = console }) {
   const configured = Boolean(drive);
 
   /**
@@ -123,8 +123,18 @@ export function createTripDocumentsService({ db, drive, deploymentTemplateKey = 
     if (!tripRows[0]) throw forbiddenError();
     const { trip_title: title, school_key: schoolSlug, branch_key: branchSlug, school_name: schoolName, branch_name: schoolBranch } = tripRows[0];
 
-    await verifyAccountOnce();
-    const folderId = await ensureTripFolder(schoolSlug, branchSlug, schoolName, schoolBranch, tripId, title);
+    // A storage failure here (for example Google refusing the saved authorisation) is reported as what it is, with its cause
+    // code, instead of falling through to the generic "Something went wrong". Nothing is hidden: the code is also logged.
+    let folderId;
+    try {
+      await verifyAccountOnce();
+      folderId = await ensureTripFolder(schoolSlug, branchSlug, schoolName, schoolBranch, tripId, title);
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      const code = err instanceof DriveError ? err.code : "INTERNAL";
+      logger.error?.(`[trip-documents] storage unavailable (${code}): ${err?.message ?? err}`);
+      throw new AppError(503, "DRIVE_UPLOAD_FAILED", `Could not upload the document (${code}).`);
+    }
     const checksum = sha256(bytes);
 
     let driveFileId;

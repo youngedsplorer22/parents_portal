@@ -215,7 +215,7 @@ export function createOnboardingService({
    * `version` makes sure the user is submitting what they last saw.
    * The declaration acceptance and typed signature are written in the same UPDATE, with the server's time.
    */
-  async function submit(auth, { version, enrolmentId, declarationVersion, signatureName }) {
+  async function submit(auth, { version, enrolmentId, data, declarationVersion, signatureName }) {
     if (declarationVersion !== CURRENT_DECLARATION.version || typeof signatureName !== "string" || !signatureName.trim()) {
       throw new AppError(400, "VALIDATION_ERROR", "Invalid request.", {
         fields: [{ path: "signatureName", message: "Accept the declaration and type your full name to submit." }],
@@ -229,15 +229,18 @@ export function createOnboardingService({
       if (row.version !== version) throw versionConflictError(row.version);
 
       const def = getDefinition(row.tour_type, row.participant_role);
-      const errors = validateForm(def, row.data, today());
+      // Answers sent with the submission are the ones on the parent's review page: clean them like a draft save would
+      // (unknown or malformed answers are refused by name) and check THOSE, so the page and the check can never differ.
+      const answers = data === undefined ? row.data : applyComputed(def, checkDraft(def, data), today() ?? todayIso());
+      const errors = validateForm(def, answers, today());
       if (Object.keys(errors).length > 0) {
         // Field NAMES only, never answers: shows which keys the server really holds when a page says it is complete.
-        logger.warn?.(`[onboarding] submit refused (version ${row.version}, tour ${row.tour_type}, role ${row.participant_role}): stored=[${Object.keys(row.data).sort()}] rejected=[${Object.keys(errors).sort()}]`);
+        logger.warn?.(`[onboarding] submit refused (version ${row.version}, tour ${row.tour_type}, role ${row.participant_role}): stored=[${Object.keys(row.data).sort()}] sent=[${data === undefined ? "none" : Object.keys(answers).sort()}] rejected=[${Object.keys(errors).sort()}]`);
         throw formIncompleteError(errors);
       }
 
       // The age is recalculated with today's date, so the submitted answers carry the age on the day of submission.
-      const finalData = applyComputed(def, row.data, today() ?? todayIso());
+      const finalData = applyComputed(def, answers, today() ?? todayIso());
       const submitted = await repo.markSubmitted(client, row.id, { data: finalData, declarationVersion, signatureName: signatureName.trim() });
       return { form: toForm(submitted), formId: submitted.id };
     });

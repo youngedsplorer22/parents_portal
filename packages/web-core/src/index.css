@@ -1841,8 +1841,7 @@ button {
 
 /* Which portal am I in: links between the parent, sales and admin sign-in pages */
 .portal-switch { margin: 18px 0 0; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.6; }
-.portal-switch a, .resume-staff a { color: var(--brand-ink); font-weight: 600; }
-.resume-notice .resume-staff { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13.5px; }
+.portal-switch a { color: var(--brand-ink); font-weight: 600; }
 /* Staff portals: dashboard, page heads, access denied */
 .admin-page-head { margin: 12px 0 18px; }
 .admin-page-head h1 { margin: 0; }

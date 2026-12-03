@@ -22,40 +22,37 @@ const at = (path, deployment = DEPLOYMENT, target = "domestic-free") =>
   render(<MemoryRouter initialEntries={[path]}><AppRoutes target={target} deployment={deployment} /></MemoryRouter>);
 const CLOSED = /closed or no longer available/i;
 
-describe("Sales login link visibility", () => {
-  it("appears on the error state of the trip page when the server cannot load the trip", async () => {
+describe("no Sales login link on any parent-facing page", () => {
+  it("is absent on the error state of the trip page when the server cannot load the trip", async () => {
     createFakeAdmin({ joinResponses: { [KEY]: reply(500, { error: { code: "SERVER_ERROR", message: "fail" } }) } });
     at(`/join/${KEY}`);
     expect(await screen.findByText(/can't be opened/i)).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "Sales staff? Log in" });
-    expect(link).toBeInTheDocument();
-    expect(link).toHaveAttribute("href", "/sales/login");
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
+    expect(document.querySelector('a[href="/sales/login"]')).toBeNull();
   });
 
-  it("parent login link still present in the error state alongside the Sales link", async () => {
+  it("parent login link still present in the error state and no Sales link", async () => {
     createFakeAdmin({ joinResponses: { [KEY]: reply(500, { error: { code: "SERVER_ERROR", message: "fail" } }) } });
     at(`/join/${KEY}`);
     await screen.findByText(/can't be opened/i);
     expect(screen.getByRole("link", { name: /Log in to continue/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sales staff? Log in" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
   });
 
-  it("appears on the happy-path trip page (registration open)", async () => {
+  it("is absent on the open trip page", async () => {
     createFakeAdmin({ joinResponses: { [KEY]: reply(200, info("ABC School", "Jaipur")) } });
     at(`/join/${KEY}`);
     expect(await screen.findByRole("link", { name: "Register or log in" })).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "Sales staff? Log in" });
-    expect(link).toBeInTheDocument();
-    expect(link).toHaveAttribute("href", "/sales/login");
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
+    expect(document.querySelector('a[href="/sales/login"]')).toBeNull();
   });
 
-  it("appears on the happy-path trip page when registration is closed", async () => {
+  it("is absent when registration is closed", async () => {
     createFakeAdmin({ joinResponses: { [KEY]: reply(200, info("ABC School", "Jaipur", { registrationOpen: false })) } });
     at(`/join/${KEY}`);
     await screen.findByText(/isn't open for this trip right now/);
-    const link = screen.getByRole("link", { name: "Sales staff? Log in" });
-    expect(link).toBeInTheDocument();
-    expect(link).toHaveAttribute("href", "/sales/login");
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
+    expect(document.querySelector('a[href="/sales/login"]')).toBeNull();
   });
 });
 
@@ -98,13 +95,12 @@ describe("an old school's link on a portal that now serves another school", () =
     expect(be.calls(/\/api\/join/)).toHaveLength(0);
   });
 
-  it("the closed-link page shows the Sales staff login link", async () => {
+  it("the closed-link page has no Sales staff login link", async () => {
     createFakeAdmin({});
     at(`/join/${OLD_KEY}`);
     await screen.findByText(CLOSED);
-    const link = screen.getByRole("link", { name: "Sales staff? Log in" });
-    expect(link).toBeInTheDocument();
-    expect(link).toHaveAttribute("href", "/sales/login");
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
+    expect(document.querySelector('a[href="/sales/login"]')).toBeNull();
   });
 
   it("the continue page (register or log in for that trip) is refused the same way", async () => {
@@ -144,21 +140,20 @@ describe("a portal nobody has customised yet", () => {
     expect(await screen.findByText(/isn't set up yet/i)).toBeInTheDocument();
   });
 
-  it("the not-set-up page shows the Sales staff login link", async () => {
+  it("the not-set-up page has no Sales staff login link", async () => {
     createFakeAdmin({});
     at("/", null);
     await screen.findByText(/isn't set up yet/i);
-    const link = screen.getByRole("link", { name: "Sales staff? Log in" });
-    expect(link).toBeInTheDocument();
-    expect(link).toHaveAttribute("href", "/sales/login");
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
+    expect(document.querySelector('a[href="/sales/login"]')).toBeNull();
   });
 
-  it("the not-set-up page keeps the parent login link alongside the Sales link", async () => {
+  it("the not-set-up page keeps the parent login link and no Sales link", async () => {
     createFakeAdmin({});
     at("/", null);
     await screen.findByText(/isn't set up yet/i);
     expect(screen.getByRole("link", { name: /Log in to continue/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sales staff? Log in" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
   });
 });
 

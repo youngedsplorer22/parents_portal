@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import AppRoutes from "../AppRoutes.jsx";
 import { createFakeAdmin } from "../test/fakeAdmin.js";
+import { apiError } from "../test/helpers.js";
 import { preloadRouteChunks } from "../test/routeChunks.js";
 
 beforeAll(preloadRouteChunks, 60_000);
@@ -101,5 +102,55 @@ describe("Manage trip page", () => {
     await screen.findByRole("heading", { name: "Manage trip" });
     await user.click(screen.getByRole("button", { name: /Itinerary/ }));
     expect(await screen.findByText(/Upload itinerary pdf/i)).toBeInTheDocument();
+  });
+});
+
+describe("document categories", () => {
+  const TABS = [
+    ["Itinerary", /No itinerary pdf uploaded yet\./i, "itinerary"],
+    ["Insurance", /No insurance uploaded yet\./i, "insurance"],
+    ["Train / Flight Tickets", /No train \/ flight tickets uploaded yet\./i, "transport"],
+  ];
+  const open = async (name) => {
+    salesWorld();
+    at("/sales/manage");
+    await screen.findByRole("heading", { name: "Manage trip" });
+    await user.click(screen.getByRole("button", { name }));
+  };
+
+  for (const [name, empty] of TABS) {
+    it(`${name}: with nothing uploaded it shows the normal empty state and no error`, async () => {
+      await open(name);
+      expect(await screen.findByText(empty)).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.queryByText(/something went wrong/i)).not.toBeInTheDocument();
+    });
+  }
+
+  for (const [name, , type] of TABS) {
+    it(`${name}: an uploaded file appears in this category and is still there after the list is read again`, async () => {
+      await open(name);
+      const input = document.querySelector('input[type="file"]');
+      await user.upload(input, new File(["%PDF-1.4 x"], "Tickets (1).pdf", { type: "application/pdf" }));
+      expect(await screen.findByText("File uploaded.")).toBeInTheDocument();
+      expect(await screen.findByText("Tickets (1).pdf")).toBeInTheDocument();
+      const call = globalThis.fetch.mock.calls.map((c) => String(c[0])).find((u) => u.includes("/documents?"));
+      expect(call).toContain(`type=${type}`);
+      expect(call).toContain("name=Tickets");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+  }
+
+  it("a storage failure is shown as a clear message, the empty state stays, and it is not the generic error", async () => {
+    const { be, mine } = salesWorld();
+    at("/sales/manage");
+    await screen.findByRole("heading", { name: "Manage trip" });
+    await user.click(screen.getByRole("button", { name: "Train / Flight Tickets" }));
+    await screen.findByText(/No train \/ flight tickets uploaded yet\./i);
+    be.queue(`POST /api/admin/trips/${mine.id}/documents?type=transport&name=t.pdf`, apiError(503, "DRIVE_UPLOAD_FAILED"));
+    await user.upload(document.querySelector('input[type="file"]'), new File(["%PDF-1.4 x"], "t.pdf", { type: "application/pdf" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The file could not be saved. Please try again.");
+    expect(screen.queryByText(/something went wrong/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/No train \/ flight tickets uploaded yet\./i)).toBeInTheDocument();
   });
 });

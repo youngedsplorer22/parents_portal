@@ -284,17 +284,30 @@ describe("progress bar and percentage", () => {
     expect(screen.getByText("8 of 8 required answers complete")).toBeInTheDocument();
   });
 
-  it("shows which sections are complete, need attention, or are not complete, by text as well as colour", async () => {
+  it("the sidebar shows step numbers, names, a tick and the current step, with no Complete / Incomplete wording", async () => {
     const be = createFakeBackend({ signedIn: true });
     await openAt(be, "domestic", "nominee", { fullName: "Asha Rao", dateOfBirth: "2999-01-01" });
     await user.type(field(/Nominee name/), "B Vijaya");
     await user.type(field(/Nominee relation/), "Mother");
 
+    const nav = screen.getByRole("navigation", { name: "Form sections" });
+    // no status words at all, visible or screen-reader-only
+    expect(nav.textContent).not.toMatch(/complete|incomplete|not complete/i);
+    expect(nav.querySelectorAll(".sr-only").length).toBeGreaterThan(0); // icon labels exist, but never those words
+    // step numbers and names stay
+    expect(step(/Personal details/)).toHaveTextContent("Step 1");
+    expect(step(/Nominee/)).toHaveTextContent("Step 2");
+    expect(step(/Meals & health/)).toHaveTextContent("Step 3");
+    expect(step(/Review & submit/)).toHaveTextContent(/Step \d/);
+    // icons: a tick for the finished step, an alert for the one that needs attention, current step highlighted
+    expect(step(/Nominee/).querySelector("svg.lucide-check")).not.toBeNull();
     expect(step(/Personal details/)).toHaveTextContent("needs attention");
-    expect(step(/Nominee/)).toHaveTextContent("complete");
-    expect(step(/Nominee/)).not.toHaveTextContent("not complete");
-    expect(step(/Meals & health/)).toHaveTextContent("not complete");
     expect(step(/Nominee/)).toHaveAttribute("aria-current", "step");
+    expect(step(/Nominee/)).toHaveClass("current");
+    // the unfinished step has no tick
+    expect(step(/Meals & health/).querySelector("svg.lucide-check")).toBeNull();
+    // progress bar and percentage stay
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
   });
 });
 
@@ -1043,7 +1056,9 @@ describe("declaration and digital signature", () => {
     await user.click(submitButton());
     expect(await screen.findByText("Registration submitted")).toBeInTheDocument();
     const body = be.calls(SUBMIT)[0].body;
-    expect(body).toEqual({ version: body.version, declarationAccepted: true, declarationVersion: "2026-10-v1", signatureName: "Asha Rao", enrolmentId: "legacy" });
+    expect(body).toEqual({ version: body.version, declarationAccepted: true, declarationVersion: "2026-10-v1", signatureName: "Asha Rao", enrolmentId: "legacy", data: expect.any(Object) });
+    // the answers sent with the submission are the answers shown on the review page
+    expect(Object.values(body.data).every((v) => typeof v === "string" && v.length > 0)).toBe(true);
     expect(be.state.form.acknowledgement).toMatchObject({ declarationVersion: "2026-10-v1", signatureName: "Asha Rao" });
     const ack = within(screen.getByRole("region", { name: "Declaration and signature" }));
     expect(ack.getByText("Asha Rao")).toHaveClass("signature-value");
@@ -1051,6 +1066,12 @@ describe("declaration and digital signature", () => {
     expect(ack.queryByText(/electronic signature/i)).not.toBeInTheDocument();
     expect(ack.getByText("Declaration accepted")).toBeInTheDocument();
     expect(ack.getByText(/I confirm that the information provided in this registration form is accurate/)).toBeInTheDocument();
+  });
+
+  it("the review page still says Complete / Not complete for each section", async () => {
+    const be = createFakeBackend({ signedIn: true });
+    await atReview(be);
+    expect(screen.getAllByText(/^(Complete|Not complete|Needs attention)$/).length).toBeGreaterThan(0);
   });
 
   it("a declaration or signature refused by the server keeps the form a draft and says so", async () => {

@@ -617,6 +617,31 @@ describe("login: email and password", () => {
     expect(screen.queryByRole("tab", { name: "Login" })).not.toBeInTheDocument();
   });
 
+  it("a verified account with no registration for this portal's trip is told to register, and stays signed out", async () => {
+    const be = await goToLogin(createFakeBackend(OK));
+    be.queue(LOGIN_PW, apiError(403, "REGISTRATION_REQUIRED"));
+    await user.type(field(/email address/i), "parent@example.com");
+    await user.type(field(/^password/i), PASSWORD);
+    await user.click(screen.getByRole("button", { name: /Log in/ }));
+    expect(await screen.findByText("Please complete your trip registration before logging in.")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Login", selected: true })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Open your school's trip registration link" })).not.toBeInTheDocument();
+    expect(be.state.signedIn).toBe(false);
+  });
+
+  it("from a trip's own link the login names that trip, so an existing account can continue into it", async () => {
+    const join = { address: { school: "abc-school", branch: "main", trip: "jaipur-2027" }, school: "ABC School", title: "Jaipur", destination: "Jaipur", tourType: "domestic", paymentMode: "none" };
+    const be = createFakeBackend({ ...OK, join });
+    render(<App join={join} initialTab="login" />);
+    await screen.findByRole("tab", { name: "Login" });
+    await user.click(screen.getByRole("tab", { name: "Login" }));
+    await user.type(field(/email address/i), "parent@example.com");
+    await user.type(field(/^password/i), PASSWORD);
+    await user.click(screen.getByRole("button", { name: /Log in/ }));
+    await waitFor(() => expect(be.calls(LOGIN_PW)).toHaveLength(1));
+    expect(be.calls(LOGIN_PW)[0].body.publicTrip).toEqual(join.address);
+  });
+
   it("a wrong password shows one generic message, keeps the email, empties the password and stays signed out", async () => {
     const be = await goToLogin(createFakeBackend(OK));
     await user.type(field(/email address/i), "parent@example.com");

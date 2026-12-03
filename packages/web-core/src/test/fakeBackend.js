@@ -214,13 +214,23 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
       if (!state.form) return apiError(404, "NO_DRAFT");
       if (state.form.status === "submitted") return apiError(409, "ALREADY_SUBMITTED");
       if (body.version !== state.form.version) return apiError(409, "VERSION_CONFLICT", { currentVersion: state.form.version });
-      const errors = validateForm(getDefinition(state.form.tourType, state.form.role), state.form.data);
+      const def = getDefinition(state.form.tourType, state.form.role);
+      // Like the server: answers sent with the submission are checked, and stored, together with it.
+      let answers = state.form.data;
+      if (body.data !== undefined) {
+        try {
+          answers = applyComputed(def, checkDraft(def, body.data));
+        } catch (err) {
+          return apiError(400, err.code, err.details);
+        }
+      }
+      const errors = validateForm(def, answers);
       if (Object.keys(errors).length) {
         return apiError(422, "FORM_INCOMPLETE", { fields: Object.entries(errors).map(([path, message]) => ({ path: `data.${path}`, message })) });
       }
       const now = new Date().toISOString(); // the "server's" time, never the client's
       state.form = {
-        ...state.form, status: "submitted", version: state.form.version + 1, submittedAt: now, currentSection: "review",
+        ...state.form, data: answers, status: "submitted", version: state.form.version + 1, submittedAt: now, currentSection: "review",
         acknowledgement: { declarationVersion: body.declarationVersion, acceptedAt: now, signatureName: body.signatureName },
         reference: FAKE_REFERENCE,
       };

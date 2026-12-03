@@ -70,8 +70,8 @@ export async function saveDraft({ tourType, data, currentSection, version, enrol
  * Final submission, with the accepted declaration (its version) and the typed signature. The time of acceptance is
  * set by the server; none is sent from here. Resolves only if the server confirms the form is now submitted.
  */
-export async function submitOnboarding(version, { signal, enrolmentId, declarationVersion, signatureName } = {}) {
-  const body = { version, declarationAccepted: true, declarationVersion, signatureName, ...(enrolmentId ? { enrolmentId } : {}) };
+export async function submitOnboarding(version, { signal, enrolmentId, data, declarationVersion, signatureName } = {}) {
+  const body = { version, declarationAccepted: true, declarationVersion, signatureName, ...(data ? { data } : {}), ...(enrolmentId ? { enrolmentId } : {}) };
   const res = await postJson(`${BASE}/submit`, body, signal);
   if (!isForm(res.form) || res.form.status !== "submitted" || !res.form.submittedAt) throw new ApiError("SERVER_ERROR");
   return res.form;

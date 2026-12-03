@@ -95,9 +95,10 @@ export function createFakeAdmin({ role = "sales", signedIn = true, schools = [],
       if (!canItinerary(m[1])) return apiError(403, "FORBIDDEN");
       return reply(200, { documents: state.documents?.[m[1]] ?? [] });
     })],
-    ["POST", /^\/api\/admin\/trips\/([^/]+)\/documents$/, needStaff((m, b) => {
+    ["POST", /^\/api\/admin\/trips\/([^/]+)\/documents(?:\?(.*))?$/, needStaff((m, b) => {
       if (!canItinerary(m[1])) return apiError(403, "FORBIDDEN");
-      const doc = { id: id(), tripId: m[1], documentType: "itinerary", displayName: "file.pdf", mimeType: "application/pdf", sizeBytes: 100, uploadedAt: new Date().toISOString() };
+      const q = new URLSearchParams(m[2] ?? "");
+      const doc = { id: id(), tripId: m[1], documentType: q.get("type") ?? "itinerary", displayName: q.get("name") ?? "file.pdf", mimeType: "application/pdf", sizeBytes: 100, uploadedAt: new Date().toISOString() };
       (state.documents ??= {})[m[1]] ??= [];
       state.documents[m[1]].push(doc);
       return reply(201, { document: doc });
@@ -125,7 +126,7 @@ export function createFakeAdmin({ role = "sales", signedIn = true, schools = [],
     const queued = state.queued[`${method} ${url}`]?.shift();
     if (queued !== undefined) return typeof queued === "function" ? queued(body) : queued;
     // Like the server: a Sales account reaches the itinerary routes, trip-documents, school-logo routes, and its own sign-in routes.
-    if (state.signedIn && state.staff.role === "sales" && url.startsWith("/api/admin/") && !/^\/api\/admin\/(auth\/|itinerary\/trips$|trips\/[^/]+\/(itinerary(\/[^/]+)?|documents(\/[^/]+)?|school-logo)$)/.test(url)) return apiError(403, "FORBIDDEN");
+    if (state.signedIn && state.staff.role === "sales" && url.startsWith("/api/admin/") && !/^\/api\/admin\/(auth\/|itinerary\/trips$|trips\/[^/]+\/(itinerary(\/[^/]+)?|documents(\/[^/]+|\?.*)?|school-logo)$)/.test(url)) return apiError(403, "FORBIDDEN");
     if (state.accessExpired && url.startsWith("/api/admin/") && !/^\/api\/admin\/auth\/(otp\/|logout|refresh)/.test(url)) return apiError(401, "UNAUTHENTICATED");
     for (const [m, pattern, fn] of routes) {
       const match = m === method && pattern.exec(url);

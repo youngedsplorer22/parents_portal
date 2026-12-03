@@ -4,6 +4,7 @@ import { z } from "zod";
 import { emailSchema, parseBody } from "../email-otp/validation.js";
 import { PASSWORD_MAX, checkPasswordPair, passwordSchema } from "./password.js";
 import { requireSession } from "./middleware.js";
+import { publicTripSchema } from "../catalog/validation.js";
 import { parentCookies } from "./session-cookie.js";
 import { AppError } from "../email-otp/errors.js";
 import { createRateLimiter } from "../../middleware/rate-limit.js";
@@ -11,12 +12,14 @@ import { createRateLimiter } from "../../middleware/rate-limit.js";
 const loginSchema = z.strictObject({
   email: emailSchema,
   verificationToken: z.string().min(1, "Email verification is required.").max(200, "Email verification is invalid."),
+  publicTrip: publicTripSchema.optional(),
 });
 
 // No password *policy* here: accounts and rules may predate it. Only a sane size limit.
 const passwordLoginSchema = z.strictObject({
   email: emailSchema,
   password: z.string({ error: "Password is required." }).min(1, "Password is required.").max(PASSWORD_MAX, "Password is too long."),
+  publicTrip: publicTripSchema.optional(),
 });
 
 const emailOnlySchema = z.strictObject({ email: emailSchema });
@@ -57,16 +60,16 @@ export function createAuthRouter({ service, passwordReset, config }) {
   router.use(express.json({ limit: "4kb", inflate: false }));
 
   router.post("/login", async (req, res) => {
-    const { email, verificationToken } = parseBody(loginSchema, req.body);
-    const { session, user } = await service.login({ email, verificationToken });
+    const { email, verificationToken, publicTrip } = parseBody(loginSchema, req.body);
+    const { session, user } = await service.login({ email, verificationToken, portal: req.portal?.templateKey ?? null, publicTrip });
     // After COMMIT only. The tokens go into HttpOnly cookies, never the body.
     res.set("Set-Cookie", parentCookies.issue(session, { secure }));
     res.json({ authenticated: true, user: userBody(user) });
   });
 
   router.post("/login/password", async (req, res) => {
-    const { email, password } = parseBody(passwordLoginSchema, req.body);
-    const { session, user } = await service.passwordLogin({ email, password, ip: clientIp(req) });
+    const { email, password, publicTrip } = parseBody(passwordLoginSchema, req.body);
+    const { session, user } = await service.passwordLogin({ email, password, ip: clientIp(req), portal: req.portal?.templateKey ?? null, publicTrip });
     res.set("Set-Cookie", parentCookies.issue(session, { secure }));
     res.json({ authenticated: true, user: userBody(user) });
   });

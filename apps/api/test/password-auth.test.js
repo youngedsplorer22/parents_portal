@@ -330,7 +330,9 @@ describe("password sign-in rate limiting", () => {
     await pool.query(
       `UPDATE login_details
          SET rate_limit_attempts = (
-           SELECT jsonb_agg(to_jsonb((ts::timestamptz - interval '16 minutes')::text))
+           -- the throttle compares ISO UTC strings ("...T...Z"), so write them back in that form; plain ::text would use the
+           -- database's own time zone and its date can differ from the UTC date for part of every day
+           SELECT jsonb_agg(to_jsonb(to_char((ts::timestamptz - interval '16 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
            FROM jsonb_array_elements_text(rate_limit_attempts) ts
          )
        WHERE email_normalized = $1 AND role != 'system'`,

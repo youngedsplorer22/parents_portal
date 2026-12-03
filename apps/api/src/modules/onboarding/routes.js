@@ -33,6 +33,9 @@ const signatureName = z
 export const submitSchema = z.strictObject({
   version: int32,
   enrolmentId,
+  // The answers exactly as the parent sees them on the review page. When sent, they are saved and checked in the SAME
+  // transaction as the submission, so what was shown is what is validated and stored (never an older autosave).
+  data: z.record(z.string(), z.unknown()).optional(),
   declarationAccepted: z.literal(true, { error: "Please confirm the declaration before submitting." }),
   declarationVersion: z.literal(CURRENT_DECLARATION.version, { error: "The declaration has changed. Please reload the page." }),
   signatureName,
@@ -75,9 +78,9 @@ export function createOnboardingRouter({ service, requireSession, limits = DEFAU
 
   // Success is sent only after the transaction that marked the form submitted has committed.
   router.post("/submit", async (req, res) => {
-    const { version, enrolmentId: id, declarationVersion, signatureName: name } = parseBody(submitSchema, req.body);
+    const { version, enrolmentId: id, data, declarationVersion, signatureName: name } = parseBody(submitSchema, req.body);
     // `pdf` says where the PDF copy stands (it is stored in the background after this reply).
-    res.json(await service.submit(req.auth, { version, enrolmentId: id, declarationVersion, signatureName: name }));
+    res.json(await service.submit(req.auth, { version, enrolmentId: id, data, declarationVersion, signatureName: name }));
   });
 
   // Where the owner's PDF stands. Only a status word: never a Drive id, account or error text.

@@ -53,7 +53,7 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   // works without it. `driveEndpoints` lets tests point the client at a fake Drive; production uses Google's own hosts.
   const pdfStorage = config.pdfStorage ?? { mode: "disabled", drive: null, missing: [], rootName: "Young Edsplorer" };
   const drive = pdfStorage.drive ? createDriveClient({ ...pdfStorage.drive, ...driveEndpoints }) : null;
-  const tripDocuments = createTripDocumentsModule({ db, drive, deploymentTemplateKey: config.staff?.deploymentTemplateKey ?? null, rootName: pdfStorage.rootName });
+  const tripDocuments = createTripDocumentsModule({ db, drive, deploymentTemplateKey: config.staff?.deploymentTemplateKey ?? null, rootName: pdfStorage.rootName, logger });
   const onboarding = createOnboardingModule({
     db, requireSession: requireSession(auth.service), renderPdf, logger, pdfRendering: config.pdfRendering,
     drive, driveRootName: pdfStorage.rootName, pdfStorageNote: { mode: pdfStorage.mode, missing: pdfStorage.missing }, limits: pdfLimits,
@@ -89,7 +89,7 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   // Which public portal a request really came from (from its secret): used to accept registrations only for that portal's trip.
   const portalIdentity = createPortalIdentity({ secrets: config.portalSecrets });
   app.use(registrations.mountPath, portalIdentity, registrations.router);
-  app.use(auth.mountPath, auth.router);
+  app.use(auth.mountPath, portalIdentity, auth.router);
   app.use(onboarding.mountPath, onboarding.router);
   app.use(enrolments.mountPath, portalIdentity, enrolments.router);
   app.use("/api/admin", portalIdentity, admin);

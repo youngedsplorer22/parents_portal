@@ -32,11 +32,11 @@ const info = (over = {}) => ({
 });
 
 describe("routing", () => {
-  it("'/' is the parent landing with a Sales login link; /sales/login opens the common login; /parent is the parent portal", async () => {
+  it("'/' is the parent landing with no Sales login link; /sales/login opens the common login; /parent is the parent portal", async () => {
     createFakeAdmin({ signedIn: false });
     const v = at("/");
     expect(await screen.findByRole("heading", { name: "Registration" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sales staff? Log in" })).toHaveAttribute("href", "/sales/login");
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
     v.unmount();
     const w = at("/sales/login"); // not a page of its own any more: it opens the one common login page
     expect(await screen.findByRole("tab", { name: "Login" })).toBeInTheDocument();
@@ -375,13 +375,12 @@ describe("three separate experiences: role-aware sign-in and redirects", () => {
     expect(be.calls(/GET \/api\/admin\/(schools|trips)/)).toHaveLength(0);
   });
 
-  it("parents have their own sign-in at /parent/login, with links to the staff portals for anyone who landed there by mistake", async () => {
+  it("parents have their own sign-in at /parent/login, with no Sales log in message or link", async () => {
     createFakeAdmin({ signedIn: false });
     visit("/parent/login");
     expect(await screen.findByRole("tab", { name: "Login", selected: true })).toBeInTheDocument();
-    expect(screen.getByText(/Parent portal\. Young Edsplorer staff\?/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sales log in" })).toHaveAttribute("href", "/sales/login");
-    expect(screen.getByRole("link", { name: "Sales log in" })).toHaveAttribute("href", "/sales/login");
+    expect(screen.queryByText(/Young Edsplorer staff\?/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /sales/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: /portal sections/ })).not.toBeInTheDocument();
   });
 

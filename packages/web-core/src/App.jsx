@@ -339,7 +339,7 @@ function RegisterForm({ onAuthenticated, join = null }) {
     </form>
   );
 }
-function LoginForm({ onAuthenticated, notice }) {
+function LoginForm({ onAuthenticated, notice, join = null }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -371,12 +371,12 @@ function LoginForm({ onAuthenticated, notice }) {
     request.current?.abort();
     request.current = new AbortController();
     try {
-      const user = await loginWithToken(forEmail, token, { signal: request.current.signal });
+      const user = await loginWithToken(forEmail, token, { signal: request.current.signal, publicTrip: join?.address });
       setPendingToken(null);
       onAuthenticated(user);
     } catch (err) {
       if (err?.name === "AbortError") return;
-      if (err.code === "ACCOUNT_NOT_FOUND" || err.code === "VERIFICATION_REQUIRED") {
+      if (err.code === "ACCOUNT_NOT_FOUND" || err.code === "VERIFICATION_REQUIRED" || err.code === "REGISTRATION_REQUIRED") {
         setPendingToken(null);
         setError(loginErrorMessage(err));
         setStep("email");
@@ -455,7 +455,7 @@ function LoginForm({ onAuthenticated, notice }) {
     request.current?.abort();
     request.current = new AbortController();
     try {
-      const user = await loginWithPassword(email, password, { signal: request.current.signal });
+      const user = await loginWithPassword(email, password, { signal: request.current.signal, publicTrip: join?.address });
       onAuthenticated(user);
       return;
     } catch (err) {
@@ -627,13 +627,8 @@ export default function App({ join = null, enrolmentId = null, existingOnly = fa
             >Register</button>
           </div>
           <div className="auth-form-area">
-            {activeTab === "register" ? <RegisterForm onAuthenticated={authenticated} join={join} /> : <LoginForm onAuthenticated={authenticated} notice={notice} />}
+            {activeTab === "register" ? <RegisterForm onAuthenticated={authenticated} join={join} /> : <LoginForm onAuthenticated={authenticated} notice={notice} join={join} />}
           </div>
-          {!join && (
-            <p className="portal-switch">
-              Parent portal. Young Edsplorer staff? <a href="/sales/login">Sales log in</a>
-            </p>
-          )}
         </div>
       </section>
     </main>

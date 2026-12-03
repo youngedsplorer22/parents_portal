@@ -9,11 +9,8 @@ export function NoTripYet() {
       <Link2 className="resume-icon" size={26} aria-hidden="true" />
       <h1 id="no-trip-title">{TITLE}</h1>
       <p>
-        You're signed in, but there's no trip registration on your account yet. To begin, open the trip registration link your school
-        sent you. Your registration will be started for that trip.
-      </p>
-      <p className="resume-staff">
-        This is the parent portal. If you work for Young Edsplorer, use the <a href="/sales/login">Sales log in</a> instead.
+        Please complete your trip registration. To begin, open the trip registration link your school sent you. Your registration will
+        be started for that trip.
       </p>
     </section>
   );

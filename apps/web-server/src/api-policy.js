@@ -34,9 +34,12 @@ const rule = (method, pattern, query = {}, maxBody = 0) => ({ method, re: new Re
 
 // Query validators for trip-document uploads. `name` is a URLSearchParams-encoded filename: URLSearchParams keeps letters,
 // digits, `-`, `_`, `.`, `*` as-is and encodes spaces as `+`. Allow those chars (and nothing else) up to 200 chars.
+// A name may hold %XX escapes (URLSearchParams encodes brackets, parentheses, accents and so on, for example "Itinerary (1).pdf"),
+// but never an escaped control character. 200 characters of name can be up to 1800 characters once escaped.
+const NAME_VALUE = /^(?:[A-Za-z0-9._*+-]|%(?![01][0-9A-Fa-f]|7[Ff])[0-9A-Fa-f]{2}){1,1800}$/;
 const DOC_UPLOAD = {
   type: /^(itinerary|insurance|transport)$/,
-  name: /^[A-Za-z0-9._*+-]{1,200}$/,
+  name: NAME_VALUE,
 };
 
 const POLICIES = {
@@ -120,10 +123,10 @@ export const API_ROLES = Object.freeze(Object.keys(POLICIES));
 // backslash, semicolon, control or non-ASCII character, no empty segment, no trailing slash. Express routes case-insensitively
 // and tolerates a trailing slash, so those spellings are refused here rather than forwarded.
 const SAFE_PATH = /^(?:\/[A-Za-z0-9-]+)+$/;
-const MAX_TARGET = 700;
+const MAX_TARGET = 2000;
 // Values may include dots and underscores (file extensions, identifiers), `+` (URLSearchParams-encoded space) and `*` (kept
 // as-is by URLSearchParams). Per-key patterns narrow further; this only rejects obviously unsafe characters.
-const QUERY_ENTRY = /^([a-z]{1,16})=([A-Za-z0-9._*+-]{1,200})$/;
+const QUERY_ENTRY = /^([a-z]{1,16})=([A-Za-z0-9._*+%-]{1,1800})$/;
 
 const DENY = Object.freeze({ ok: false });
 

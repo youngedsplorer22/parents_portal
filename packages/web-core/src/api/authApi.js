@@ -24,13 +24,13 @@ export async function getSession({ signal } = {}) {
 }
 
 /** Resolves to the user only after the server has created the session. */
-export async function loginWithToken(email, verificationToken, { signal } = {}) {
-  return requireUser(await postJson("/api/auth/login", { email: normalizeEmail(email), verificationToken }, signal));
+export async function loginWithToken(email, verificationToken, { signal, publicTrip } = {}) {
+  return requireUser(await postJson("/api/auth/login", { email: normalizeEmail(email), verificationToken, ...(publicTrip ? { publicTrip } : {}) }, signal));
 }
 
 /** Email + password sign-in. Resolves to the user only after the server has created the session. */
-export async function loginWithPassword(email, password, { signal } = {}) {
-  return requireUser(await postJson("/api/auth/login/password", { email: normalizeEmail(email), password }, signal));
+export async function loginWithPassword(email, password, { signal, publicTrip } = {}) {
+  return requireUser(await postJson("/api/auth/login/password", { email: normalizeEmail(email), password, ...(publicTrip ? { publicTrip } : {}) }, signal));
 }
 
 export const logout = async ({ signal } = {}) => {
@@ -44,6 +44,8 @@ export function loginErrorMessage(err) {
       return "We couldn't find an account for this email address. Please register first.";
     case "VERIFICATION_REQUIRED":
       return "Your email verification has expired or was already used. Please verify your email again.";
+    case "REGISTRATION_REQUIRED":
+      return "Please complete your trip registration before logging in.";
     case "INVALID_CREDENTIALS":
       return "The email or password is incorrect. You can also sign in with an email code.";
     case "RATE_LIMITED": {

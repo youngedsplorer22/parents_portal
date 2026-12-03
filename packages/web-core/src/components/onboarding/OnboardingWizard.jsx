@@ -15,7 +15,8 @@ import { useAutosave } from "../../onboarding/useAutosave.js";
 import FieldControl from "./FieldControl.jsx";
 
 const REVIEW = "review";
-const STATUS_TEXT = { complete: "complete", attention: "needs attention", incomplete: "not complete" };
+// Screen-reader text for a step icon. Never the words "complete" / "incomplete": the sidebar shows a tick, not a status word.
+const STEP_ICON_LABEL = { complete: "checked", attention: "needs attention" };
 const SAVE_TEXT = {
   idle: "Your answers are saved automatically.",
   saving: "Saving…",
@@ -166,6 +167,7 @@ export default function OnboardingWizard({
       }
       const submitted = await submitOnboarding(autosave.version(), {
         enrolmentId: enrolmentId ?? undefined,
+        data: toPayload(def, answers), // the answers on this very page: checked and stored together with the submission
         declarationVersion: declaration.version,
         signatureName: signature.normalize("NFC").trim(),
       });
@@ -181,7 +183,15 @@ export default function OnboardingWizard({
       } else if (err?.code === "UNAUTHENTICATED") {
         onUnauthenticated();
       } else if (err?.code === "VALIDATION_ERROR") {
-        setSubmitError(fieldErrorsFrom(err).signatureName ?? fieldErrorsFrom(err).declarationVersion ?? "Please check the declaration and your signature, then try again.");
+        const fields = fieldErrorsFrom(err);
+        const { signatureName: sigMessage, declarationVersion: declMessage, ...answerErrors } = fields;
+        if (Object.keys(answerErrors).length > 0) {
+          // An answer the server refused outright (not just missing): show it on its field instead of a vague message.
+          setServerErrors(answerErrors);
+          setSubmitError(onboardingErrorMessage({ code: "FORM_INCOMPLETE" }));
+        } else {
+          setSubmitError(sigMessage ?? declMessage ?? "Please check the declaration and your signature, then try again.");
+        }
       } else {
         setSubmitError(onboardingErrorMessage(err));
       }
@@ -252,7 +262,7 @@ export default function OnboardingWizard({
                     <span className="step-marker"><StepIcon status={status} current={s.id === section} /></span>
                     <span className="step-label">
                       <span className="step-number">Step {i + 1}</span> {s.title}
-                      <span className="sr-only">, {STATUS_TEXT[status]}</span>
+                      {STEP_ICON_LABEL[status] && <span className="sr-only">, {STEP_ICON_LABEL[status]}</span>}
                     </span>
                   </button>
                 </li>
