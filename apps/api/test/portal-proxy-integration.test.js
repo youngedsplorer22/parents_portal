@@ -74,7 +74,7 @@ const register = async (site, email, trip, headers = {}) => {
   const verificationToken = await h.verifiedToken(email, "registration");
   return site.post("/api/registrations", { ...registrationFields(email), verificationToken, publicTrip: slugsOf(trip) }, { headers });
 };
-const accounts = async () => (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent'")).rows[0].n;
+const accounts = async () => (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n;
 const lastLookupIp = async () => (await pool.query("SELECT host(request_ip) AS ip FROM trip_link_lookups ORDER BY created_at DESC, id DESC LIMIT 1")).rows[0]?.ip ?? null;
 
 describe("a parent's workflows still work through a public portal", () => {

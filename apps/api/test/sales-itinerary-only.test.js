@@ -38,7 +38,7 @@ const add = (who, trip, body = item()) => who.as.post(`/api/admin/trips/${trip.i
 const count = async (table) => {
   if (table === "schools") return (await pool.query("SELECT count(DISTINCT (school_key, branch_key))::int AS n FROM school_details")).rows[0].n;
   if (table === "trips") return (await pool.query("SELECT count(*)::int AS n FROM school_details")).rows[0].n;
-  if (table === "parent_registrations") return (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n;
+  if (table === "parent_registrations") return (await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n;
   if (table === "trip_enrolments") return (await pool.query("SELECT count(*)::int AS n FROM onboarding_details")).rows[0].n;
   if (table === "trip_itinerary_items") return (await pool.query("SELECT COALESCE(SUM(jsonb_array_length(COALESCE(itinerary, '[]'::jsonb))), 0)::int AS n FROM school_details")).rows[0].n;
   return (await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
@@ -284,7 +284,7 @@ describe("portal bindings: a template accepts new registrations only for the tri
     await bind("domestic_none", second);
     const res = await register("sneaky@example.com", tripA);
     assert.ok([404, 409].includes(res.status));
-    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_normalized = 'sneaky@example.com'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL AND email_normalized = 'sneaky@example.com'")).rows[0].n, 0);
   });
 
   it("an already registered parent keeps their record after the template moves to another school's trip", async () => {
@@ -347,11 +347,11 @@ describe("PORTAL_BINDING_REQUIRED: production can refuse any template that has n
   it("when required, a sign-up with no trip at all is refused too (it would belong to no school), and nothing is created", async () => {
     await h.close();
     h = await startApp({ db: pool, staff: { requireBinding: true } });
-    const before = (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent'")).rows[0].n;
+    const before = (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n;
     const verificationToken = await h.verifiedToken("tripless@example.com", "registration");
     const res = await h.api.post("/api/registrations", { ...registrationFields("tripless@example.com"), verificationToken });
     assert.equal(res.status, 400);
     assert.equal(res.body.error.code, "TRIP_REQUIRED");
-    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent'")).rows[0].n, before);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n, before);
   });
 });

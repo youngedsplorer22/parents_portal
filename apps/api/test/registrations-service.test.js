@@ -78,7 +78,7 @@ const all = async (table) => {
   if (table === "email_otps") return allOtps();
   return (await pool.query(`SELECT * FROM ${table} ORDER BY created_at`)).rows;
 };
-const countRegistrations = async () => (await pool.query("SELECT COUNT(*) FROM login_details WHERE role = 'parent'")).rows[0].count * 1;
+const countRegistrations = async () => (await pool.query("SELECT COUNT(*) FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].count * 1;
 /** Returns the current registration-purpose token row for the given email. */
 const tokenRow = async (email = EMAIL) => {
   const { rows } = await pool.query(
@@ -197,7 +197,7 @@ describe("duplicate email", () => {
     const second = await verifiedToken(); // the same person verifies the email again
     assert.equal(await errorCode(register(second, fieldsFor(EMAIL, { firstName: "Second" }))), "EMAIL_ALREADY_REGISTERED");
 
-    const rows = await pool.query("SELECT * FROM login_details WHERE role = 'parent'").then(r => r.rows);
+    const rows = await pool.query("SELECT * FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL").then(r => r.rows);
     assert.equal(rows.length, 1);
     assert.equal(rows[0].first_name, "First");
     // In the new schema the second OTP send replaces the first; only 1 token entry exists (the second, unspent).

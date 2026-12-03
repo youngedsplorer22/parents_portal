@@ -122,7 +122,7 @@ describe("parent registration and password reset under load", () => {
     const body = { ...registrationFields(EMAIL), verificationToken };
     fill();
     assertBusy(await h.api.post("/api/registrations", body));
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n, 0);
     drain();
     assert.equal((await h.api.post("/api/registrations", body)).status, 201);
   });

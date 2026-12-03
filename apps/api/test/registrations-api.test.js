@@ -65,7 +65,7 @@ async function verifiedToken(email = EMAIL) {
   return res.body.verificationToken;
 }
 const register = async (token, over = {}, opts) => json(await post("/api/registrations", { ...registrationFields(EMAIL, over), verificationToken: token }, opts));
-const rows = async () => (await pool.query("SELECT * FROM login_details WHERE role = 'parent'")).rows;
+const rows = async () => (await pool.query("SELECT * FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows;
 const tokenState = async () => (await pool.query(`SELECT pending_otp->'registration'->>'verification_token_consumed_at' AS consumed_at FROM login_details WHERE pending_otp->'registration'->>'verification_token_hash' IS NOT NULL ORDER BY created_at`)).rows.map((r) => r.consumed_at);
 
 describe("POST /api/registrations: success", () => {

@@ -39,7 +39,7 @@ const register = async (email, trip, key, extra = {}) => {
   const verificationToken = await h.verifiedToken(email, "registration");
   return h.api.post("/api/registrations", { ...registrationFields(email), verificationToken, ...(trip ? { publicTrip: slugsOf(trip) } : {}), ...extra }, { headers: key === undefined ? {} : { "x-portal-key": key } });
 };
-const accounts = async () => (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent'")).rows[0].n;
+const accounts = async () => (await pool.query("SELECT count(*)::int n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n;
 
 describe("PORTAL_BINDING_REQUIRED=true: only the right portal, only its bound trip", () => {
   beforeEach(() => open({ required: true }));

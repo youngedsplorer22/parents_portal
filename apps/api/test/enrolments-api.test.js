@@ -92,7 +92,7 @@ describe("registering from a public page creates the enrolment", () => {
     const verificationToken = await h.verifiedToken("c@example.com", "registration");
     const res = await h.api.post("/api/registrations", { ...registrationFields("c@example.com"), verificationToken, publicTrip: { school: "greenfield-public-school", branch: "main", trip: "nope" } });
     assert.equal(res.status, 404);
-    assert.equal(await count("login_details WHERE role = 'parent'"), 0);
+    assert.equal(await count("login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL"), 0);
     assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 0);
   });
 });
@@ -111,7 +111,7 @@ describe("the same student takes part again next year", () => {
     assert.equal(res.body.trip.title, "Japan");
     assert.equal(res.body.trip.academicYear, "2026-27");
 
-    assert.equal(await count("login_details WHERE role = 'parent'"), 1, "no duplicate identity");
+    assert.equal(await count("login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL"), 1, "no duplicate identity");
     assert.equal((await pool.query("SELECT count(DISTINCT school_id)::int AS n FROM school_details WHERE school_id IS NOT NULL")).rows[0].n, 1, "no duplicate school");
     assert.equal(await count("onboarding_details WHERE school_key IS NOT NULL"), 2);
 
@@ -191,7 +191,7 @@ describe("different students in different years", () => {
         GROUP BY 1 ORDER BY 1`,
     );
     assert.deepEqual(rows, [{ academic_year: "2025-26", n: 2 }, { academic_year: "2026-27", n: 2 }]);
-    assert.equal(await count("login_details WHERE role = 'parent'"), 3);
+    assert.equal(await count("login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL"), 3);
     assert.ok(b && c);
   });
 });

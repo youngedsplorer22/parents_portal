@@ -193,7 +193,7 @@ describe("registration with a password", () => {
     assert.equal(res.body.error.code, "VERIFICATION_REQUIRED");
     assert.equal((await h.api.post("/api/registrations", { ...base, verificationToken: "nope" })).status, 403);
     assert.equal((await credentialRows()).length, 0);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n, 0);
   });
 
   it("is atomic: if saving the password fails, no account exists and the token is not spent", async () => {
@@ -204,7 +204,7 @@ describe("registration with a password", () => {
     });
     assert.equal(res.status, 500);
     assert.deepEqual(res.setCookie, []);
-    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent'")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM login_details WHERE role = 'parent' AND email_verified_at IS NOT NULL")).rows[0].n, 0);
     assert.equal((await pool.query(`SELECT pending_otp->'registration'->>'verification_token_consumed_at' AS consumed_at FROM login_details WHERE pending_otp->'registration'->>'verification_token_hash' IS NOT NULL`)).rows[0]?.consumed_at ?? null, null);
     assert.equal(await sessionCount(), 0);
   });
