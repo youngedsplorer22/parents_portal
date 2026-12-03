@@ -146,7 +146,7 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
           SET pdf = COALESCE(pdf, '{}'::jsonb)
                  || jsonb_build_object(
                       'status',         'failed',
-                      'last_error_code', $2,
+                      'last_error_code', $2::text,
                       'claimed_at',      null,
                       'drive_file_id',   null,
                       'sha256',          null,
@@ -192,11 +192,11 @@ export function createPdfStorage({ db, drive, rootName = "Young Edsplorer", load
             SET pdf = COALESCE(pdf, '{}'::jsonb)
                    || jsonb_build_object(
                         'status',          'stored',
-                        'destination',     $2,
-                        'drive_file_id',   $3,
-                        'file_name',       $4,
-                        'size_bytes',      $5,
-                        'sha256',          $6,
+                        'destination',     $2::text,
+                        'drive_file_id',   $3::text,
+                        'file_name',       $4::text,
+                        'size_bytes',      $5::bigint,
+                        'sha256',          $6::text,
                         'stored_at',       clock_timestamp()::text,
                         'claimed_at',      null,
                         'last_error_code', null,

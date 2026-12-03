@@ -69,6 +69,8 @@ const row = async (id) => {
     status: p.status ?? null,
     drive_file_id: p.drive_file_id ?? null,
     destination: p.destination ?? null,
+    file_name: p.file_name ?? null,
+    size_bytes: p.size_bytes ?? null,
     sha256: p.sha256 ?? null,
     stored_at: p.stored_at ? new Date(p.stored_at) : null,
     last_error_code: p.last_error_code ?? null,
