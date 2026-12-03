@@ -5,6 +5,7 @@ import {
   expiredError,
   invalidCodeError,
   notFoundError,
+  otpNotStoredError,
   rateLimitedError,
   tooManyAttemptsError,
 } from "./errors.js";
@@ -15,6 +16,10 @@ import { PURPOSE, normalizeEmail } from "./validation.js";
 const HOUR_MS = 3_600_000;
 const RETENTION_MS = 24 * HOUR_MS;
 const MS = 1000;
+// Abandoned parent stubs (see repository.purgeAbandonedStubs) are kept this long after their last activity.
+const STUB_RETENTION_MS = 24 * HOUR_MS;
+const STUB_PURGE_BATCH = 500;
+const STUB_PURGE_MAX_BATCHES = 20;
 
 const secondsUntil = (target, now) => Math.max(0, Math.ceil((target - now) / MS));
 
@@ -96,7 +101,8 @@ export function createOtpService({
       maxAttempts: config.maxAttempts,
       ip: ip ?? null,
     };
-    await repo.insertOtp(client, row);
+    // Not stored means not sent: throwing rolls this transaction back, and the code is only handed to the sender after COMMIT.
+    if (!(await repo.insertOtp(client, row))) throw otpNotStoredError();
     return { id, code, expires_at: row.expiresAt, resend_available_at: row.resendAvailableAt };
   }
 
@@ -231,5 +237,22 @@ export function createOtpService({
     return (await consumeVerificationTokenIn(db, args)) !== null;
   }
 
-  return { send, resend, verify, consumeVerificationToken, consumeVerificationTokenIn };
+  /**
+   * Housekeeping: deletes abandoned parent stubs (placeholder login_details rows left by a code request that never
+   * became a registration) idle for 24 hours. See repository.purgeAbandonedStubs for the exact conditions. Safe to run
+   * repeatedly and from several instances at once. Returns how many rows were deleted.
+   */
+  async function purgeAbandonedStubs() {
+    const now = await currentTime(db);
+    const olderThan = new Date(now.getTime() - STUB_RETENTION_MS);
+    let deleted = 0;
+    for (let pass = 0; pass < STUB_PURGE_MAX_BATCHES; pass++) {
+      const { rowCount } = await repo.purgeAbandonedStubs(db, { now, olderThan, limit: STUB_PURGE_BATCH });
+      deleted += rowCount;
+      if (rowCount < STUB_PURGE_BATCH) break;
+    }
+    return deleted;
+  }
+
+  return { send, resend, verify, consumeVerificationToken, consumeVerificationTokenIn, purgeAbandonedStubs };
 }

@@ -68,15 +68,25 @@ export async function findLatest(q, email, purpose, now) {
   return unpackOtp(rows[0].otp, rows[0].is_expired, rows[0].cooldown_active);
 }
 
+/**
+ * Stores the OTP on the email's login_details row and returns true only if it was really stored.
+ * false means nothing was written and the caller must NOT send the code (the service rolls the send back).
+ * The one expected "nothing written" case is not a failure: staff_password for an email with no account stores
+ * nothing by design (so the answer is identical for every email), and reports true.
+ */
 export async function insertOtp(q, o) {
   // Ensure a login_details row exists for parent-facing purposes only.
   // Staff accounts must already exist; creating a parent stub for staff_password
   // would pollute the table with ghost rows.
-  if (o.purpose !== "staff_password") {
+  const ensuresRow = o.purpose !== "staff_password";
+  if (ensuresRow) {
+    // DO UPDATE, not DO NOTHING: it LOCKS the row until this transaction ends. purgeAbandonedStubs() takes rows with
+    // FOR UPDATE SKIP LOCKED, so it can never delete this row between this statement and the UPDATE below (which
+    // would have stored nothing while the code was still emailed). If the purge deleted the row first, this inserts it again.
     await q.query(
       `INSERT INTO login_details (email_normalized, role, first_name, last_name)
        VALUES ($1, 'parent', '-', '-')
-       ON CONFLICT (email_normalized) DO NOTHING`,
+       ON CONFLICT (email_normalized) DO UPDATE SET updated_at = clock_timestamp()`,
       [o.email],
     );
   }
@@ -97,7 +107,7 @@ export async function insertOtp(q, o) {
   });
   const sendRecord = JSON.stringify([{ at: o.createdAt, ip: o.ip ?? null }]);
   const sendsKey = `${o.purpose}_sends`;
-  await q.query(
+  const { rowCount } = await q.query(
     `UPDATE login_details
         SET pending_otp = COALESCE(pending_otp, '{}')
                        || jsonb_build_object($2::text, $3::jsonb,
@@ -106,7 +116,55 @@ export async function insertOtp(q, o) {
       WHERE email_normalized = $1`,
     [o.email, o.purpose, otpJson, sendsKey, sendRecord],
   );
+  return rowCount === 1 || !ensuresRow;
 }
+
+/**
+ * Deletes abandoned parent stubs: the placeholder rows insertOtp() leaves for an email that asked for a code and never
+ * finished. A row is deleted only if ALL of these hold (nothing else is ever touched):
+ *   - role 'parent', email never verified, placeholder names '-'/'-', no password, no sessions at all (sessions is a
+ *     jsonb array; a stub never has one, so any entry, even a revoked one, keeps the row);
+ *   - untouched since `olderThan` (updated_at; every OTP operation bumps it);
+ *   - no onboarding_details row (its login_id foreign key is ON DELETE RESTRICT, so this also keeps the DELETE from failing);
+ *   - no OTP entry that is still usable at `now`: a code not yet expired, or a verification authorisation not yet
+ *     consumed and not yet expired. An entry with no expires_at, or an authorisation with no verification_token_expires_at,
+ *     is treated as live (kept): a missing expiry is never read as expired. The "<purpose>_sends" arrays are
+ *     send logs, not entries, and only matter inside the one-hour send window, far shorter than olderThan.
+ * FOR UPDATE SKIP LOCKED: a row another transaction holds (a send, resend, verify or registration) is skipped, and a
+ * row changed meanwhile is re-checked against these conditions. So two instances can run this at once, and it cannot
+ * race an OTP send (see insertOtp). `limit` bounds one pass. Returns { rowCount }.
+ */
+export const purgeAbandonedStubs = (q, { now, olderThan, limit }) =>
+  q.query(
+    `DELETE FROM login_details
+      WHERE id IN (
+        SELECT ld.id
+          FROM login_details ld
+         WHERE ld.role = 'parent'
+           AND ld.email_verified_at IS NULL
+           AND ld.first_name = '-' AND ld.last_name = '-'
+           AND ld.password_hash IS NULL
+           AND jsonb_array_length(ld.sessions) = 0
+           AND ld.updated_at < $2
+           AND NOT EXISTS (SELECT 1 FROM onboarding_details od WHERE od.login_id = ld.id)
+           AND NOT EXISTS (
+                 SELECT 1
+                   FROM jsonb_each(COALESCE(ld.pending_otp, '{}'::jsonb)) AS e(purpose, entry)
+                  WHERE jsonb_typeof(e.entry) = 'object'
+                    AND e.entry->>'invalidated_at' IS NULL
+                    AND ( e.entry->>'expires_at' IS NULL
+                          OR (e.entry->>'verified_at' IS NULL AND (e.entry->>'expires_at')::timestamptz > $1)
+                          OR (e.entry->>'verified_at' IS NOT NULL
+                              AND e.entry->>'verification_token_hash' IS NOT NULL
+                              AND e.entry->>'verification_token_consumed_at' IS NULL
+                              AND ( e.entry->>'verification_token_expires_at' IS NULL
+                                    OR (e.entry->>'verification_token_expires_at')::timestamptz > $1 ) ) ) )
+         ORDER BY ld.updated_at
+         LIMIT $3
+           FOR UPDATE OF ld SKIP LOCKED
+      )`,
+    [now, olderThan, limit],
+  );
 
 export const invalidate = (q, email, purpose, at) =>
   q.query(

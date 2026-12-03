@@ -142,6 +142,7 @@ export function createAuthService({ db, emailOtp, config, gate, logger = console
   const purgeExpired = async () => {
     await sessions.purgeExpired();
     await throttle.purgeOld();
+    await emailOtp.purgeAbandonedStubs();
   };
 
   return { createSessionIn, authenticate, refreshSession, login, passwordLogin, logout, purgeExpired, passwords, policy: sessions.policy };

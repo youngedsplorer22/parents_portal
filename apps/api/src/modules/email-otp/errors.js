@@ -18,6 +18,10 @@ export const rateLimitedError = (retryAfterSeconds) =>
     retryAfterSeconds,
   });
 
+/** The code could not be stored, so nothing was sent. Safe to retry. */
+export const otpNotStoredError = () =>
+  new AppError(503, "OTP_NOT_STORED", "We could not start the verification. Please try again.");
+
 export const notFoundError = () =>
   new AppError(404, "OTP_NOT_FOUND", "No verification is in progress for this email. Please request a new code.");
 
