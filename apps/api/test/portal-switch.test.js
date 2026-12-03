@@ -58,11 +58,11 @@ async function schoolAIsLive() {
   // a participant who registered for school A, with a submitted form
   const reg = (await pool.query(`INSERT INTO login_details (first_name, last_name, role, phone, email_normalized, email_verified_at) VALUES ('P', 'Q', 'parent', '12345678', 'a-parent@example.test', now()) RETURNING id`)).rows[0].id;
   // Find the school_details row for the goa-2026 trip key to use canonical keys
-  const sd = (await pool.query("SELECT school_key, branch_key, trip_key, tour_type FROM school_details WHERE trip_key = 'goa-2026' LIMIT 1")).rows[0];
+  const sd = (await pool.query("SELECT school_key, branch_key, trip_key, tour_type, payment_mode FROM school_details WHERE trip_key = 'goa-2026' LIMIT 1")).rows[0];
   await pool.query(
-    `INSERT INTO onboarding_details (login_id, school_key, branch_key, trip_key, legacy_school_name, tour_type, participant_role, status, data, progress_percent, submitted_at)
-     VALUES ($1, $2, $3, $4, 'A School', $5, 'student', 'submitted', '{"fullName":"Asha"}', 100, now())`,
-    [reg, sd?.school_key ?? 'a-school', sd?.branch_key ?? 'main', sd?.trip_key ?? 'goa-2026', sd?.tour_type ?? 'domestic']
+    `INSERT INTO onboarding_details (login_id, school_key, branch_key, trip_key, legacy_school_name, tour_type, payment_mode, participant_role, status, data, progress_percent, submitted_at)
+     VALUES ($1, $2, $3, $4, 'A School', $5, $6, 'student', 'submitted', '{"fullName":"Asha"}', 100, now())`,
+    [reg, sd?.school_key ?? 'a-school', sd?.branch_key ?? 'main', sd?.trip_key ?? 'goa-2026', sd?.tour_type ?? 'domestic', sd?.payment_mode ?? 'none']
   );
 }
 const records = async () => (await pool.query(`
