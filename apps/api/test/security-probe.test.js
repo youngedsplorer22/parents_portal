@@ -130,11 +130,11 @@ describe("staff roles", () => {
     // Schools, trips and admin routes are still inaccessible to any Sales user
     assert.equal((await one.as.get(`/api/admin/trips/${ownTrip.id}`)).status, 404);
     assert.equal((await one.as.get("/api/admin/schools")).status, 404);
-    assert.equal((await two.as.post(`/api/admin/trips/${ownTrip.id}/status`, { status: "active" })).status, 404);
+    assert.equal((await two.as.post(`/api/admin/trips/${ownTrip.id}/status`, { status: "closed" })).status, 404);
     assert.equal((await two.as.patch(`/api/admin/trips/${ownTrip.id}`, { title: "Hijacked" })).status, 404);
     const after = await pool.query("SELECT trip_title AS title, status FROM school_details WHERE id = $1", [ownTrip.id]);
     assert.equal(after.rows[0].title, "One Trip");
-    assert.notEqual(after.rows[0].status, "active");
+    assert.equal(after.rows[0].status, "active", "unchanged: a bound trip is active, and Sales cannot change its status");
     // A trip not configured for this deployment is still inaccessible (403)
     const otherTrip = (await admin.as.post(`/api/admin/schools/${school.id}/trips`, { title: "Other Trip", tourType: "international", paymentMode: "none" })).body.trip;
     assert.equal((await one.as.get(`/api/admin/trips/${otherTrip.id}/itinerary`)).status, 403);

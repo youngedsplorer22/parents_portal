@@ -5,11 +5,10 @@ import { createTestPool, registrationFields, resetTables, slugsOf } from "./help
 
 // Sales authorization for itinerary and trip-document access.
 //
-// Model: a Sales user may access a trip only if they are listed in
-// school_details.sales_assigned for that trip. When a portal template key is in
-// scope, the trip must also be the portal's deployed trip (is_deployed = true for
-// that template_key). Authorization always requires both the Sales role AND explicit
-// assignment — there is no "all Sales users at this portal" shortcut any more.
+// Model: on a public portal (a verified x-portal-key) any signed-in Sales user may use the ONE trip bound to that portal
+// (is_deployed = true for that template_key) and no other trip. With no verified portal (a direct API call, or the older
+// single-deployment configuration) a Sales user may access a trip only if they are listed in school_details.sales_assigned.
+// The portal rule is proven in sales-portal-access.test.js.
 //
 // Helpers
 // -------
@@ -32,7 +31,8 @@ async function insertSchoolDetails(pool, trip, { salesIds = [], isDeployed = fal
     `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, is_deployed, sales_assigned)
      VALUES ($1, $2, $3, $4, $5, '${t.tour_type}', '${t.payment_mode}', $6, ${idsLiteral})
      ON CONFLICT (school_key, branch_key, trip_key)
-     DO UPDATE SET is_deployed = EXCLUDED.is_deployed, sales_assigned = EXCLUDED.sales_assigned`,
+     DO UPDATE SET is_deployed = EXCLUDED.is_deployed, sales_assigned = EXCLUDED.sales_assigned,
+                   status = CASE WHEN EXCLUDED.is_deployed THEN 'active' ELSE school_details.status END`,
     params,
   );
 }
@@ -330,13 +330,15 @@ describe("portal-key-based trip resolution (combined public+staff deployment)", 
     assert.equal(edited.body.item.title, "Arrive and check in");
   });
 
-  it("unassigned Sales user gets empty list even with the correct portal key", async () => {
-    // Create a second Sales user; they are not assigned to tripC
+  it("a Sales user with no assignment sees the portal's bound trip (and only that) with the correct portal key", async () => {
+    // Changed rule: on a verified portal every signed-in Sales user gets that portal's one bound trip, without an assignment.
     await h2.makeStaff({ email: "sales-unassigned@example.com", role: "sales", name: "Unassigned" });
     const salesU = await h2.staffSignIn("sales-unassigned@example.com");
     const res = await salesU.as.get("/api/admin/itinerary/trips", withKey(PORTAL_SECRET));
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body.trips, []);
+    assert.deepEqual(res.body.trips.map((t) => t.id), [tripC.id]);
+    const noKey = await salesU.as.get("/api/admin/itinerary/trips");
+    assert.deepEqual(noKey.body.trips, [], "with no verified portal the assignment rule still applies");
   });
 
   it("assigned Sales user is blocked from a different deployment's trip even with the correct portal key for that trip", async () => {
@@ -393,15 +395,16 @@ describe("portal-key-based trip resolution (combined public+staff deployment)", 
 // ─── Closed trip ─────────────────────────────────────────────────────────────
 
 describe("closed trip behavior", () => {
-  it("a closed trip that is still assigned and deployed remains readable", async () => {
+  it("a closed trip that is still assigned and deployed is out of reach for Sales, and its itinerary is kept", async () => {
+    // Changed rule: a trip bound to a portal is reachable by Sales only while it is active.
     const added = await add(salesA, tripA);
     assert.equal(added.status, 201);
 
-    await admin.as.post(`/api/admin/trips/${tripA.id}/status`, { status: "active" });
     await admin.as.post(`/api/admin/trips/${tripA.id}/status`, { status: "closed" });
 
-    const res = await items(salesA, tripA);
-    assert.equal(res.status, 200);
-    assert.ok(res.body.items.length > 0, "itinerary items are still present on the closed trip");
+    assert.equal((await items(salesA, tripA)).status, 403);
+    assert.deepEqual((await salesA.as.get("/api/admin/itinerary/trips")).body.trips, []);
+    const { rows } = await pool.query("SELECT jsonb_array_length(itinerary) AS n FROM school_details WHERE id = $1", [tripA.id]);
+    assert.equal(rows[0].n, 1, "nothing was deleted: the itinerary item is still stored");
   });
 });

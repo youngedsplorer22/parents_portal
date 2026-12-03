@@ -17,12 +17,17 @@ export function useDeploymentGuard(address) {
   return sameTrip(deployment, address) ? { state: "bound", deployment } : { state: "closed", deployment: null };
 }
 
-/** What the server said about the trip, with the developer's school name, logo, trip title and destination shown instead. */
+/**
+ * What the server said about the trip, with the developer's school name, trip title and destination shown instead. The logo is
+ * the one Sales uploaded (the server's), so replacing it shows at once; a logo built into the website is only a fallback for a
+ * school that has none uploaded.
+ */
 export function brandedInfo(info, deployment) {
   if (!info || !deployment) return info;
+  const logo = info.school?.logo ?? deployment.logo ?? null;
   return {
     ...info,
-    school: { name: deployment.schoolName, ...(deployment.logo ? { logo: deployment.logo } : {}) },
+    school: { name: deployment.schoolName, ...(logo ? { logo } : {}) },
     trip: { ...info.trip, title: deployment.tripTitle, destination: deployment.destination },
   };
 }

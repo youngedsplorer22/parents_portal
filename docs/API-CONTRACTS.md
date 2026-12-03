@@ -131,8 +131,8 @@ The Sales API is emailed-code sign-in, trip documents and itinerary, and nothing
 
 Authentication: `POST /auth/otp/send`, `/auth/otp/resend`, `/auth/otp/login`, `/auth/logout`, `/auth/refresh`, `GET /auth/session`. A code is sent only to an address on the Sales list; every other address gets the same answer.
 
-### 5.1 Itinerary (Sales, for assigned trips only)
-A Sales person reaches a trip only while a developer has assigned it to them. One person may hold many trips and one trip may have many people.
+### 5.1 Itinerary (Sales)
+On a public portal (a request carrying that portal's verified `x-portal-key`, added by the portal's own web server), any signed-in Sales person reaches the ONE trip currently bound to that portal, with no assignment, and no other trip, and only while that trip's status is `active` (a draft or closed bound trip is out of reach on every path, assignment included). Without a verified portal key (a direct API call) a Sales person reaches only trips a developer has assigned to them. One person may hold many trips and one trip may have many people.
 
 Item:
 ```json
@@ -140,12 +140,12 @@ Item:
 ```
 | Route | Body | Result |
 |---|---|---|
-| `GET /itinerary/trips` | | `{ trips: [ { id, title, destination, academicYear, tourType, status, schoolName, schoolBranch, itineraryCount } ] }`, only the assigned trips |
+| `GET /itinerary/trips` | | `{ trips: [ { id, title, destination, academicYear, tourType, status, schoolName, schoolBranch, itineraryCount } ] }`: on a portal, that portal's bound trip while it is active; otherwise only the assigned trips |
 | `GET /trips/{tripId}/itinerary` | | `{ items: [Item] }` ordered by `dayNumber`, `position` |
 | `POST /trips/{tripId}/itinerary` | `{ dayNumber 1–366, title 1–200 chars, details? ≤ 2000, position? 0–999 }` | `201 { item }` |
 | `PATCH /trips/{tripId}/itinerary/{itemId}` | any of the same fields (at least one) | `{ item }` |
 
-A trip that is not assigned to the caller, or that does not exist, answers `403 FORBIDDEN` (the same answer, so it reveals nothing). The item must belong to the trip in the URL. There is no delete route.
+A trip that is out of the caller's scope (not this portal's bound trip, or, with no portal key, not assigned to the caller), or that does not exist, answers `403 FORBIDDEN` (the same answer, so it reveals nothing). The item must belong to the trip in the URL. There is no delete route.
 
 ## 6. Mobile routes (`/api/mobile`, bearer token)
 `POST /auth/login`, `/auth/refresh`, `/auth/logout`; `GET /me`; `GET /trips`, `GET /trips/{enrolmentId}`; `POST /trips/{enrolmentId}/start`, `/location`, `/stop`. These use the same live-location rules as the website.

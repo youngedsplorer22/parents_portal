@@ -187,7 +187,7 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
 
   return (
     <div className={`onboarding-shell${state.phase === "ready" && state.form?.status === "submitted" ? " dashboard-shell" : ""}`}>
-      <PortalHeader schoolName={state.trip?.school ?? ""} schoolLogo={logoForSchool(deployment, state.trip?.address) ?? state.trip?.schoolLogo ?? null}>
+      <PortalHeader schoolName={state.trip?.school ?? ""} schoolLogo={state.trip?.schoolLogo ?? logoForSchool(deployment, state.trip?.address) ?? null}>
         <span className="onboarding-hello">Hi, {user.firstName}</span>
         <button type="button" className="text-button" onClick={signOut} disabled={loggingOut}>
           <LogOut size={15} aria-hidden="true" /> Log out

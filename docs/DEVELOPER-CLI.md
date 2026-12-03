@@ -159,7 +159,7 @@ npm run ops -- sales:allow --email priya@company.com --name "Priya Sharma"
 
 Only an address added this way can log in. The person opens the portal they are assigned to, uses the common login page (Send OTP, no password) and signs in with a one-time code sent to that email. Sales have no password, so there is nothing for you to type, share or reset.
 
-**Give them a trip.** A Sales person sees no trip until you do this. One person can have many trips, and one trip can have many people:
+**Give them a trip.** On a public portal you do not need this: every signed-in Sales person automatically sees, and can manage, the ONE trip bound to that portal while it is active (and nothing else; closing the trip ends their access to it, and nothing is deleted), so a new binding is visible to all of them at once. Use `sales:assign` only for access outside a portal (a direct API call carries no portal key, so only assigned trips are reachable). One person can have many trips, and one trip can have many people:
 
 ```
 npm run ops -- sales:assign --email priya@company.com abc-school/jaipur/jaipur-2027

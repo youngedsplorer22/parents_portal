@@ -184,11 +184,14 @@ describe("itinerary items", () => {
     assert.equal(await count("trip_itinerary_items"), 0);
   });
 
-  it("a closed trip keeps its itinerary and it is still readable", async () => {
+  it("a closed trip keeps its itinerary stored, but Sales can no longer reach it", async () => {
+    // Changed rule: a trip bound to a portal is reachable by Sales only while it is active.
     await add(salesA, tripA);
     await admin.as.post(`/api/admin/trips/${tripA.id}/status`, { status: "active" });
     await admin.as.post(`/api/admin/trips/${tripA.id}/status`, { status: "closed" });
-    assert.equal((await items(salesA, tripA)).body.items.length, 1);
+    assert.equal((await items(salesA, tripA)).status, 403);
+    const { rows } = await pool.query("SELECT jsonb_array_length(itinerary) AS n FROM school_details WHERE id = $1", [tripA.id]);
+    assert.equal(rows[0].n, 1, "nothing was deleted");
   });
 
   it("Sales never receive registration, form, PDF or parent data from any itinerary response", async () => {

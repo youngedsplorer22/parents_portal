@@ -173,6 +173,8 @@ describe("the Sales allowlist and assignments, end to end", () => {
     assert.equal((await a.as.get("/api/admin/itinerary/trips")).body.trips.length, 0, "portal:bind alone is not enough; assignment required");
     assert.equal((await b.as.get("/api/admin/itinerary/trips")).body.trips.length, 0);
 
+    // A bound trip is reachable by Sales only while it is active, so open it (the real order: trip:open and portal:bind).
+    await run("trip:open", WORDS);
     // After sales:assign for A only, A sees the trip but B still cannot
     await run("sales:assign", WORDS, "--email", "a@company.example");
     assert.equal((await a.as.get("/api/admin/itinerary/trips")).body.trips.length, 1, "A is assigned and deployed: sees the trip");

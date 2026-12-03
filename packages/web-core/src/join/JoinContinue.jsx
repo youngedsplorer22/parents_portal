@@ -27,7 +27,13 @@ export default function JoinContinue() {
   const join = useMemo(
     () =>
       info?.registrationOpen
-        ? { address: { school, branch, trip }, school: info.school.branch ? `${info.school.name} (${info.school.branch})` : info.school.name, trip: info.trip }
+        ? {
+            address: { school, branch, trip },
+            school: info.school.branch ? `${info.school.name} (${info.school.branch})` : info.school.name,
+            schoolName: info.school.name,
+            schoolLogo: info.school.logo ?? null, // the logo Sales uploaded for this school, as the server reports it for this trip
+            trip: info.trip,
+          }
         : null,
     [info, school, branch, trip],
   );

@@ -17,9 +17,12 @@ import ForgotPasswordFlow from "./components/auth/ForgotPasswordFlow.jsx";
 import { passwordProblem } from "./auth/passwordRules.js";
 import OnboardingFlow from "./components/onboarding/OnboardingFlow.jsx";
 import PasswordInput from "./components/PasswordInput.jsx";
+import PortalBrands from "./components/PortalBrands.jsx";
 import { personNameError, phoneError } from "./validation/rules.js";
 import { nextPhoneValue } from "./validation/phoneInput.js";
 const ROLES = ["Student", "Teacher", "Team Leader"];
+// What the person sees. The value sent to the server stays "Team Leader" (validated there, stored as team_leader).
+const ROLE_OPTION_LABELS = { "Team Leader": "Team Lead" };
 function SocialButtons({ onSocial }) {
   return (
     <div className="social-actions">
@@ -68,6 +71,12 @@ const fieldA11y = (id, error, hint) => ({
   "aria-describedby": error ? `${id}-error` : hint ? `${id}-hint` : undefined,
 });
 const EMPTY_REGISTRATION = { firstName: "", lastName: "", role: "", phone: "", email: "", password: "" };
+// The login and registration card's logo. On a trip's own address the school's uploaded logo sits beside Young Edsplorer's;
+// everywhere else (no trip, no uploaded logo, a logo that will not load) it is the Young Edsplorer logo alone.
+function AuthBrand({ join }) {
+  return join?.schoolLogo ? <PortalBrands className="auth-brands" schoolName={join.schoolName} schoolLogo={join.schoolLogo} /> : <BrandLogo />;
+}
+
 // Where Sales land after signing in through the common login page (the Sales app routes under /sales).
 const SALES_HOME = "/sales/dashboard";
 
@@ -266,7 +275,7 @@ function RegisterForm({ onAuthenticated, join = null }) {
           <div className={`input-wrap select-wrap ${errors.role ? "has-error" : ""}`}>
             <select id="register-role" {...fieldA11y("register-role", errors.role, null)} value={values.role} onChange={(e) => update("role", e.target.value)}>
               <option value="">Select role</option>
-              {ROLES.map((role) => <option key={role} value={role}>{role}</option>)}
+              {ROLES.map((role) => <option key={role} value={role}>{ROLE_OPTION_LABELS[role] ?? role}</option>)}
             </select>
             <ChevronDown size={18} className="select-icon" aria-hidden="true" />
           </div>
@@ -589,7 +598,7 @@ export default function App({ join = null, enrolmentId = null, existingOnly = fa
       <main className="parent-portal">
         <section className="glass-card" aria-label="Young Edsplorer authentication">
           <div className="auth-content">
-            <BrandLogo />
+            <AuthBrand join={join} />
             <p className="onboarding-loading" role="status"><LoaderCircle size={18} className="spin" /> Loading…</p>
           </div>
         </section>
@@ -600,7 +609,7 @@ export default function App({ join = null, enrolmentId = null, existingOnly = fa
     <main className="parent-portal">
       <section className="glass-card" aria-label="Young Edsplorer authentication">
         <div className="auth-content">
-          <BrandLogo />
+          <AuthBrand join={join} />
           <div className="auth-tabs" role="tablist" aria-label="Authentication method">
             <button
               type="button"

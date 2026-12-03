@@ -19,15 +19,15 @@
 // stops working as soon as the previous trip is closed, even before this site is redeployed.
 // import abcJaipurLogo from "./school-logos/abc-school-jaipur.png";
 
-// Staging test configuration (dummy data only). Comment-only edit made to trigger a fresh staging deployment.
-// Redeploy trigger: Sales portal integration (commit 4602e42) — ensures Railway rebuilds from the current branch HEAD.
+// Test school and trip (Domestic Paid). Dummy data for end-to-end testing only: a clearly marked TEST record, not a real school.
+// The school logo is NOT set here: Sales uploads it in Manage Trip and the server supplies it.
 
 export default {
-  school: "staging-demo-school",
+  school: "horizon-international-school",
   branch: "noida",
-  trip: "domestic-paid-staging-test-2027",
-  schoolName: "Staging Demo School",
-  tripTitle: "Domestic Paid Staging Test 2027",
+  trip: "test-jaipur-heritage-discovery-2027",
+  schoolName: "Horizon International School",
+  tripTitle: "TEST – Jaipur Heritage Discovery 2027",
   destination: "Jaipur",
   logo: null,
   schoolLogos: {

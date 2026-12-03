@@ -29,21 +29,20 @@ describe("co-branded header: Young Edsplorer × school", () => {
     expect(cross.tagName).not.toBe("BUTTON"); // a separator, never something that looks clickable
   });
 
-  it("without an ERP logo yet, shows a neutral empty placeholder (no image, no fake logo)", () => {
+  it("with no uploaded logo, shows the Young Edsplorer logo alone: no ×, no placeholder frame, no fake logo", () => {
     render(<PortalHeader schoolName="Greenfield Public School" schoolLogo={null} />);
-    const slot = screen.getByRole("img", { name: "Greenfield Public School logo (not available yet)" });
-    expect(slot.tagName).toBe("SPAN");
-    expect(slot).toHaveClass("school-logo", "is-empty");
-    expect(slot.querySelector("img")).toBeNull();
-    expect(slot).toHaveTextContent("School logo");
-    expect(document.querySelector(".portal-cross")).toHaveTextContent("×");
+    expect(screen.getAllByRole("img").map((i) => i.getAttribute("alt"))).toEqual(["Young Edsplorer"]);
+    expect(document.querySelector(".portal-cross")).toBeNull();
+    expect(document.querySelector(".school-logo")).toBeNull();
+    expect(screen.queryByText("School logo")).not.toBeInTheDocument();
   });
 
-  it("a school logo that fails to load turns into the placeholder, never a broken image", () => {
+  it("a school logo that fails to load falls back to the Young Edsplorer logo alone, never a broken image", () => {
     render(<PortalHeader schoolName="Greenfield" schoolLogo={LOGO} />);
     fireEvent.error(screen.getByAltText("Greenfield logo"));
     expect(screen.queryByAltText("Greenfield logo")).not.toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "Greenfield logo (not available yet)" })).toHaveClass("is-empty");
+    expect(document.querySelector(".portal-cross")).toBeNull();
+    expect(screen.getByAltText("Young Edsplorer")).toBeInTheDocument();
   });
 
   it("with no school at all (e.g. a staff page), only the Young Edsplorer logo and no ×", () => {
@@ -65,9 +64,9 @@ describe("co-branded header: Young Edsplorer × school", () => {
     expect(rule(".school-logo img")).toMatch(/object-fit:\s*contain/);
     expect(rule(".school-logo img")).toMatch(/max-width:\s*100%/);
     expect(css).toMatch(/@media \(max-width: 480px\) \{[^}]*\.portal-brands \{[^}]*--brand-h:/);
-    // The placeholder's words wrap inside their frame instead of being cut off on phones (found in a real browser).
-    expect(rule(".school-logo.is-empty")).not.toMatch(/white-space:\s*nowrap/);
-    expect(rule(".school-logo.is-empty")).toMatch(/text-align:\s*center/);
+    // The login and registration card uses the same co-branding, and scales down on phones too.
+    expect(rule(".auth-brands")).toMatch(/--brand-h:/);
+    expect(css).toMatch(/@media \(max-width: 480px\) \{[\s\S]*?\.auth-brands \{[^}]*--brand-h:/);
   });
 
   it("only the server's own logo address is ever used as an image source", () => {

@@ -19,16 +19,15 @@
 // stops working as soon as the previous trip is closed, even before this site is redeployed.
 // import abcJaipurLogo from "./school-logos/abc-school-jaipur.png";
 
-// Staging demo configuration — International Non-Paid variant.
-// School and trip details are dummy data for the demo deployment only.
-// Redeploy trigger: pre-submit autosave fix (commit 90dbfca) — ensures Railway rebuilds from the current branch HEAD.
+// Test school and trip (International Non-Paid). Dummy data for end-to-end testing only: a clearly marked TEST record, not a real school.
+// The school logo is NOT set here: Sales uploads it in Manage Trip and the server supplies it.
 
 export default {
-  school: "staging-demo-school",
+  school: "bluebell-world-school",
   branch: "chennai",
-  trip: "international-free-staging-test-2027",
-  schoolName: "Staging Demo School",
-  tripTitle: "International Free Staging Test 2027",
+  trip: "test-dubai-innovation-explorer-2027",
+  schoolName: "Bluebell World School",
+  tripTitle: "TEST – Dubai Innovation Explorer 2027",
   destination: "Dubai",
   logo: null,
   schoolLogos: {

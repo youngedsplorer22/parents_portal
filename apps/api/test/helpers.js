@@ -166,14 +166,18 @@ export const ACK = Object.freeze({ declarationAccepted: true, declarationVersion
  * Call this after insertSchoolDetails or after any test that uses the new authorization model.
  * `salesIds` are staff_users.id values to assign.
  */
-export async function syncSchoolDetails(pool, tripId, { isDeployed = true, salesIds = [] } = {}) {
+export async function syncSchoolDetails(pool, tripId, { isDeployed = true, salesIds = [], status = null } = {}) {
+  // A trip bound to a portal is only usable by Sales while it is active, so binding one here also activates it, unless a test
+  // asks for a particular status ("draft", "closed", ...).
+  if (status !== null && !["draft", "active", "closed", "archived"].includes(status)) throw new Error(`bad status ${status}`);
+  const statusSql = status !== null ? `'${status}'` : isDeployed ? "'active'" : "status";
   const salesLiteral = salesIds.length
     ? `ARRAY[${salesIds.map((_, i) => `$${i + 2}`).join(",")}]::uuid[]`
     : "'{}'::uuid[]";
   const params = [isDeployed, ...salesIds, tripId];
   // tripId == school_details.id in the three-table schema
   await pool.query(
-    `UPDATE school_details SET is_deployed = $1, sales_assigned = ${salesLiteral},
+    `UPDATE school_details SET is_deployed = $1, sales_assigned = ${salesLiteral}, status = ${statusSql},
         updated_at = clock_timestamp()
       WHERE id = $${salesIds.length + 2}`,
     params,

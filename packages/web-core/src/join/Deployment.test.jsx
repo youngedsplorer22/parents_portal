@@ -61,11 +61,13 @@ describe("Sales login link visibility", () => {
 
 describe("the trip this portal was customised for", () => {
   it("shows the developer's school name and trip title, with registration as the server says", async () => {
-    createFakeAdmin({ joinResponses: { [KEY]: reply(200, info("ABC School (from the database)", "DB title")) } });
+    const logo = "/api/school-logos/abc-school/main?v=3"; // the logo Sales uploaded, which the server reports
+    createFakeAdmin({ joinResponses: { [KEY]: reply(200, info("ABC School (from the database)", "DB title", { school: { name: "ABC School (from the database)", logo } })) } });
     at(`/join/${KEY}`);
     expect(await screen.findByRole("link", { name: "Register or log in" })).toBeInTheDocument();
     expect(screen.getByText("Jaipur Heritage Tour")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: /in partnership with ABC School/ })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "ABC School logo" })).toHaveAttribute("src", logo);
     expect(screen.queryByText(/from the database/)).not.toBeInTheDocument();
   });
 
@@ -222,16 +224,25 @@ describe("school logos across a portal's life: school A registers, then the port
     expect(document.body.innerHTML).not.toContain(A_LOGO);
   });
 
-  it("if school A's logo were missing from the map, school A's participant gets the neutral placeholder, never school B's logo", async () => {
+  it("if school A has no logo at all, school A's participant sees the Young Edsplorer logo alone, never school B's logo", async () => {
     signedIn(OLD);
     at("/parent", ONLY_NEW);
     await header();
     expect(logoSources()).toEqual([]);
-    expect(screen.getByRole("img", { name: /Old School logo \(not available yet\)/ })).toBeInTheDocument();
+    expect(document.querySelector(".portal-cross")).toBeNull();
+    expect(screen.getByAltText("Young Edsplorer")).toBeInTheDocument();
     expect(document.body.innerHTML).not.toContain(B_LOGO);
   });
 
-  it("a logo the server still holds for school A is used when the portal's map has none, and the map wins when it has one", async () => {
+  it("the logo Sales uploaded (the server's) wins over a logo built into the website, and the built-in one is only a fallback", async () => {
+    signedIn({ ...OLD, schoolLogo: "/api/school-logos/old-school/main?v=7" });
+    at("/parent", WITH_BOTH);
+    await header();
+    expect(logoSources()).toEqual(["/api/school-logos/old-school/main?v=7"]);
+    expect(document.body.innerHTML).not.toContain(A_LOGO);
+  });
+
+  it("a logo the server holds for school A is used when the portal's map has none", async () => {
     signedIn({ ...OLD, schoolLogo: "/api/school-logos/old-school/main?v=7" });
     at("/parent", ONLY_NEW);
     await header();

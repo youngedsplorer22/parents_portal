@@ -420,12 +420,13 @@ describe("the mobile menu", () => {
 });
 
 describe("the page around the dashboard", () => {
-  it("keeps the co-branded header with the school-logo placeholder, the greeting and Log out", async () => {
+  it("keeps the header with the Young Edsplorer logo (alone, as this school has no uploaded logo), the greeting and Log out", async () => {
     const be = submitted();
     const { onSignedOut } = open(be);
     await screen.findByRole("navigation", { name: "Dashboard sections" });
-    expect(screen.getByRole("group", { name: "Young Edsplorer in partnership with GV School" })).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "GV School logo (not available yet)" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /in partnership with/ })).not.toBeInTheDocument();
+    expect(screen.getByAltText("Young Edsplorer")).toBeInTheDocument();
+    expect(document.querySelector(".school-logo")).toBeNull();
     expect(screen.getByText("Hi, Rishi")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Log out/ }));
     await waitFor(() => expect(onSignedOut).toHaveBeenCalled());

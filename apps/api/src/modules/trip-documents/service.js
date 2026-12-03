@@ -31,25 +31,37 @@ const documentNotFoundError = () => new AppError(404, "DOCUMENT_NOT_FOUND", "Doc
 
 /**
  * Trip document upload and management, for Sales.
- * Authorization: same school_details.sales_assigned gate as the itinerary service.
- * A Sales user may manage documents only for trips explicitly assigned to them.
+ * Authorization: the same gate as the itinerary service.
+ *   - On a public portal (a verified portal key, set by that portal's own web server): any signed-in Sales account may manage the
+ *     ONE trip currently bound to that portal while it is active, and no other trip. A bound trip that is draft or closed is
+ *     out of reach on every path, including assignment.
+ *   - With no verified portal (a direct API call): only trips explicitly assigned to the account (school_details.sales_assigned).
  * Drive: uses the same Google Drive account as registration PDFs, under a "Trip Documents" folder.
  */
 export function createTripDocumentsService({ db, drive, deploymentTemplateKey = null, rootName = "Young Edsplorer" }) {
   const configured = Boolean(drive);
 
   /**
-   * Throws unless `actor` is a Sales user and `tripId` is in a school_details row that lists actor.id in
-   * sales_assigned. When portalTemplateKey is set, the row must also be the portal's deployed trip.
-   * Unknown, malformed and unassigned trips all return the same 403.
+   * Throws unless `actor` is a Sales user and the trip is one they may manage.
+   * With a verified `portalTemplateKey`: the trip must be that portal's deployed trip (is_deployed AND status active AND template_key match);
+   * no assignment is needed. Without one: the trip must list actor.id in sales_assigned, and, if it is bound to a portal, be active (and, when a deployment template key is
+   * configured, be that deployment's trip). Unknown, malformed and out-of-scope trips all return the same 403.
    */
   async function authorizeTrip(q, actor, tripId, portalTemplateKey = null) {
     if (actor?.role !== "sales" || typeof tripId !== "string" || !UUID.test(tripId)) throw forbiddenError();
-    const templateKey = portalTemplateKey ?? deploymentTemplateKey;
+    if (portalTemplateKey) {
+      const { rows } = await q.query(
+        "SELECT 1 FROM school_details sd WHERE sd.id = $1 AND sd.is_deployed = true AND sd.status = 'active' AND sd.template_key = $2",
+        [tripId, portalTemplateKey],
+      );
+      if (rows.length === 0) throw forbiddenError();
+      return;
+    }
+    const templateKey = deploymentTemplateKey;
     const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $3" : "";
     const params = templateKey ? [tripId, actor.id, templateKey] : [tripId, actor.id];
     const { rows } = await q.query(
-      `SELECT 1 FROM school_details sd WHERE sd.id = $1 AND $2 = ANY(sd.sales_assigned) ${deploymentClause}`,
+      `SELECT 1 FROM school_details sd WHERE sd.id = $1 AND $2 = ANY(sd.sales_assigned) AND (sd.is_deployed = false OR sd.status = 'active') ${deploymentClause}`,
       params,
     );
     if (rows.length === 0) throw forbiddenError();

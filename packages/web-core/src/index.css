@@ -873,23 +873,8 @@ button {
   max-width: 100%;
   object-fit: contain;
 }
-/* No logo yet (it will come from the ERP): a quiet empty frame, not an icon or a made-up logo. */
-.school-logo.is-empty {
-  width: calc(var(--brand-h) * 2.2);
-  border: 1px dashed #c9d3e2;
-  border-radius: 8px;
-  background: #f8fafc;
-  color: #5f6b80; /* 5.4:1 on the frame (was #8a96a8, about 3:1) */
-  font-size: max(9px, calc(var(--brand-h) * 0.24));
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  line-height: 1.15;
-  text-align: center;
-  text-transform: uppercase;
-  padding: 0 4px;
-  /* The words wrap ("SCHOOL / LOGO") instead of being cut off in the small phone header. */
-  overflow: hidden;
-}
+/* The login and registration card on a trip's own address: the same co-branding, centred above the tabs. */
+.auth-brands { --brand-h: 54px; justify-content: center; margin: 0 auto; }
 .portal-header-actions {
   display: flex;
   align-items: center;
@@ -1903,6 +1888,7 @@ button {
 @media (max-width: 480px) {
   .portal-brands { --brand-h: 28px; }
   .join-page .portal-brands { --brand-h: 40px; }
+  .auth-brands { --brand-h: 40px; }
 }
 
 

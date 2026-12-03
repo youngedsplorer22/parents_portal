@@ -324,8 +324,8 @@ describe("no public way to create staff, and write protections", () => {
     // Insert directly into school_details (the five-table schema's single source of truth for trips).
     const { rows: [adminRow] } = await pool.query("SELECT id FROM login_details WHERE email_normalized = $1 AND role != 'parent'", [ADMIN]);
     const trip = (await pool.query(
-      `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, is_deployed, sales_assigned)
-       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', true, ARRAY[$1]::uuid[])
+      `INSERT INTO school_details (school_key, branch_key, trip_key, school_name, trip_title, tour_type, payment_mode, is_deployed, status, sales_assigned)
+       VALUES ('s', 'main', 't', 'S', 'T', 'domestic', 'none', true, 'active', ARRAY[$1]::uuid[])
        RETURNING id`,
       [adminRow.id],
     )).rows[0].id;

@@ -29,7 +29,10 @@ const itemFromJsonb = (item, tripId) => ({
 
 /**
  * The itinerary, for Sales. Authorization is decided HERE, from req.staff (set by requireStaff, never from the request).
- * A Sales user may read and write the itinerary of any trip they are explicitly assigned to (school_details.sales_assigned).
+ * On a public portal (a verified portal key from the portal's own web server) any signed-in Sales user may read and write the
+ * itinerary of the ONE trip bound to that portal (is_deployed for that template AND status active), and of no other trip. A bound
+ * trip that is draft or closed is out of reach on every path; an assigned trip that is not bound to any portal keeps its old access. With no verified portal
+ * (a direct API call) a Sales user may use only trips explicitly assigned to them (school_details.sales_assigned).
  * When a portal template key is in scope (from the x-portal-key header or STAFF_DEPLOYMENT_TEMPLATE_KEY env var), the trip
  * must also be the one deployed for that template (school_details.is_deployed = true for that template_key). A Sales user
  * asking for a trip they are not assigned to, or a trip that is not this portal's deployed trip, gets the same 403, so the
@@ -44,13 +47,22 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
    */
   async function authorizeTrip(q, actor, tripId, portalTemplateKey = null) {
     if (actor?.role !== "sales" || typeof tripId !== "string" || !UUID.test(tripId)) throw forbiddenError();
-    const templateKey = portalTemplateKey ?? deploymentTemplateKey;
+    if (portalTemplateKey) {
+      const { rows } = await q.query(
+        "SELECT 1 FROM school_details sd WHERE sd.id = $1 AND sd.is_deployed = true AND sd.status = 'active' AND sd.template_key = $2",
+        [tripId, portalTemplateKey],
+      );
+      if (rows.length === 0) throw forbiddenError();
+      return;
+    }
+    const templateKey = deploymentTemplateKey;
     const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $3" : "";
     const params = templateKey ? [tripId, actor.id, templateKey] : [tripId, actor.id];
     const { rows } = await q.query(
       `SELECT 1 FROM school_details sd
         WHERE sd.id = $1
           AND $2 = ANY(sd.sales_assigned)
+          AND (sd.is_deployed = false OR sd.status = 'active')
           ${deploymentClause}`,
       params,
     );
@@ -59,17 +71,20 @@ export function createItineraryService({ db, deploymentTemplateKey = null }) {
 
   async function listTrips(actor, portalTemplateKey = null) {
     if (actor?.role !== "sales") throw forbiddenError();
-    const templateKey = portalTemplateKey ?? deploymentTemplateKey;
-    const deploymentClause = templateKey ? "AND sd.is_deployed = true AND sd.template_key = $2" : "";
-    const params = templateKey ? [actor.id, templateKey] : [actor.id];
+    const templateKey = deploymentTemplateKey;
+    // On a verified portal: the one trip bound to it, for any signed-in Sales user. Otherwise: assigned trips only.
+    const scope = portalTemplateKey
+      ? { where: "sd.is_deployed = true AND sd.status = 'active' AND sd.template_key = $1", params: [portalTemplateKey] }
+      : templateKey
+        ? { where: "$1 = ANY(sd.sales_assigned) AND sd.is_deployed = true AND sd.status = 'active' AND sd.template_key = $2", params: [actor.id, templateKey] }
+        : { where: "$1 = ANY(sd.sales_assigned) AND (sd.is_deployed = false OR sd.status = 'active')", params: [actor.id] };
     const { rows } = await db.query(
       `SELECT sd.id, sd.trip_title AS title, sd.destination, sd.academic_year, sd.tour_type, sd.status,
               sd.school_name, sd.branch_name AS school_branch,
               jsonb_array_length(sd.itinerary) AS itinerary_count
          FROM school_details sd
-        WHERE $1 = ANY(sd.sales_assigned)
-          ${deploymentClause}`,
-      params,
+        WHERE ${scope.where}`,
+      scope.params,
     );
     return rows.map((r) => ({
       id: r.id, title: r.title, destination: r.destination, academicYear: r.academic_year, tourType: r.tour_type, status: r.status,
