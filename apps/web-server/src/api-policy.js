@@ -18,6 +18,7 @@
 // (GET /api/enrolments), discarding a draft (DELETE /api/onboarding), and every other route the frontends never call.
 
 const SLUG = "(?=[a-z0-9-]{1,70}(?:/|$))[a-z0-9]+(?:-[a-z0-9]+)*";
+const TXN = "[A-Z0-9]{8,32}";
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 
 const ENROLMENT = { enrolment: new RegExp(`^${UUID}$`) };
@@ -26,7 +27,7 @@ const VERSION = { v: /^[0-9]{1,15}$/ };
 // The largest request body each route may carry, in bytes. These are the API's OWN limits, copied from the express.json({ limit })
 // each router sets (not chosen here), so a legitimate call is never refused and anything bigger is stopped before it is streamed
 // to the API: /api/email-otp 2kb, /api/registrations 4kb, /api/auth 4kb, /api/enrolments 2kb, /api/live-location 1kb,
-// /api/onboarding 64kb, /api/admin 8kb, /api/admin trip-documents 10mb, /api/admin school-logo 512kb. A route that takes no body
+// /api/onboarding 64kb, /api/payment 64kb, /api/receipt 0, /api/admin 8kb, /api/admin trip-documents 10mb, /api/admin school-logo 512kb. A route that takes no body
 // (every GET) gets 0. A test in apps/api checks each JSON route against the real API, so those cannot drift apart unnoticed.
 const KB = 1024;
 const MB = 1024 * KB;
@@ -67,6 +68,10 @@ const POLICIES = {
     rule("GET", "/api/onboarding/pdf", ENROLMENT),
     rule("GET", "/api/onboarding/pdf/status", ENROLMENT),
     rule("POST", "/api/onboarding/pdf/retry", {}, 64 * KB),
+    // Paid trips: start a payment (the same body size as the final submission it performs), read its status, and read the receipt.
+    rule("POST", "/api/payment/initiate", {}, 64 * KB),
+    rule("GET", `/api/payment/${TXN}/status`),
+    rule("GET", `/api/receipt/${TXN}`),
     rule("GET", "/api/live-location", ENROLMENT),
     rule("POST", "/api/live-location/start", {}, 1 * KB),
     rule("POST", "/api/live-location/location", {}, 1 * KB),

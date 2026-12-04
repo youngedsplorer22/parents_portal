@@ -1,3 +1,4 @@
+import { rupeesToMinor } from "./modules/payments/amounts.js";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { DatabaseTargetError, assertLocalDatabaseUrl as assertLocalTarget, resolveDatabaseTarget } from "./db/target.js";
@@ -39,6 +40,8 @@ const originUrl = () =>
 const TEMPLATE_KEYS = TOUR_TYPES.flatMap((tourType) => PAYMENT_MODES.map((paymentMode) => `${tourType}_${paymentMode}`));
 const variantEnvName = (templateKey) => `PUBLIC_BASE_URL_${templateKey.toUpperCase()}`;
 const portalSecretEnvName = (templateKey) => `PORTAL_PROXY_SECRET_${templateKey.toUpperCase()}`;
+const PAID_TEMPLATE_KEYS = TEMPLATE_KEYS.filter((key) => key.endsWith("_payment"));
+const mockAmountEnvName = (templateKey) => `PAYMENT_MOCK_AMOUNT_${templateKey.toUpperCase()}`;
 // The key a public portal's web server (apps/web-server) sends with every API call, so the API knows which of the four portals
 // a request really came from. A long random value, different for each portal. Never put one in a frontend or a commit.
 const portalSecret = () =>
@@ -108,6 +111,14 @@ const envSchema = z.object({
   // One secret per public portal (see portalSecret). With PORTAL_BINDING_REQUIRED=true a registration is accepted only from a
   // portal whose secret matches, and only for the trip bound to that portal.
   ...Object.fromEntries(TEMPLATE_KEYS.map((key) => [portalSecretEnvName(key), portalSecret()])),
+  // Online payment. "disabled" (the default): no payment route works and a paid trip is submitted as before. "mock": a SIMULATED
+  // payment that collects no money (status MOCK_SUCCESS, receipts say so). In production "mock" also needs
+  // PAYMENT_MOCK_ALLOW_PRODUCTION=true, said on purpose, so a test provider is never switched on by accident.
+  PAYMENT_PROVIDER: z.enum(["disabled", "mock"], { error: 'must be "disabled" or "mock"' }).default("disabled"),
+  PAYMENT_MOCK_ALLOW_PRODUCTION: z.enum(["true", "false"], { error: 'must be "true" or "false"' }).optional(),
+  // The two fixed mock prices, in rupees ("12980" or "12980.50"), one per paid portal. Server-side only. Unset or unusable:
+  // that portal's payment is blocked with PAYMENT_NOT_CONFIGURED (no default price is ever invented).
+  ...Object.fromEntries(PAID_TEMPLATE_KEYS.map((key) => [mockAmountEnvName(key), z.string().trim().max(20).optional()])),
   PASSWORD_LOGIN_WINDOW_SECONDS: int(900, 60, 86400),
   PASSWORD_LOGIN_MAX_ATTEMPTS_PER_EMAIL: int(5, 1, 100),
   PASSWORD_LOGIN_MAX_ATTEMPTS_PER_IP: int(20, 1, 1000),
@@ -277,6 +288,10 @@ export function loadConfig(env = process.env) {
       throw new ConfigError("TRUST_PROXY_HOPS=0 is not allowed in production: behind the portal web servers every visitor would share one address for the per-IP limits. Set it to 1 for the private API behind the portal web servers (see DEPLOYMENT.md).");
     }
   }
+  // The simulated provider must never be switched on by accident in production.
+  if (e.NODE_ENV === "production" && e.PAYMENT_PROVIDER === "mock" && e.PAYMENT_MOCK_ALLOW_PRODUCTION !== "true") {
+    throw new ConfigError("PAYMENT_PROVIDER=mock is a SIMULATED payment that collects no money. In production it also needs PAYMENT_MOCK_ALLOW_PRODUCTION=true. It is not set.");
+  }
   if (e.PORTAL_BINDING_REQUIRED === "true" && secretValues.length === 0) {
     throw new ConfigError(
       `PORTAL_BINDING_REQUIRED=true needs at least one portal secret (${TEMPLATE_KEYS.map(portalSecretEnvName).join(", ")}), or no portal could register anyone.`,
@@ -287,6 +302,14 @@ export function loadConfig(env = process.env) {
     nodeEnv: e.NODE_ENV,
     port: e.PORT,
     portalSecrets,
+    payments: {
+      provider: e.PAYMENT_PROVIDER,
+      // template key -> paise, only for amounts that are set AND usable; the rest stay out, so that portal's payment is blocked.
+      amounts: Object.fromEntries(PAID_TEMPLATE_KEYS.map((key) => [key, rupeesToMinor(e[mockAmountEnvName(key)])]).filter(([, v]) => v !== null)),
+      // Names only (never values) of amounts that are set but unusable, for the startup log.
+      badAmounts: PAID_TEMPLATE_KEYS.filter((key) => e[mockAmountEnvName(key)] && rupeesToMinor(e[mockAmountEnvName(key)]) === null).map(mockAmountEnvName),
+      missingAmounts: PAID_TEMPLATE_KEYS.filter((key) => !e[mockAmountEnvName(key)]).map(mockAmountEnvName),
+    },
     // null = listen on every interface (production default); an address = listen only there (development: loopback).
     host: e.HOST ?? (e.NODE_ENV === "production" ? null : "127.0.0.1"),
     databaseUrl: e.DATABASE_URL,

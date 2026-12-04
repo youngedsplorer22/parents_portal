@@ -14,11 +14,12 @@ import { createItineraryModule } from "./modules/itinerary/index.js";
 import { createTripDocumentsModule } from "./modules/trip-documents/index.js";
 import { createEmailOtpModule } from "./modules/email-otp/index.js";
 import { createOnboardingModule } from "./modules/onboarding/index.js";
+import { createPaymentsModule } from "./modules/payments/index.js";
 import { createRegistrationsModule } from "./modules/registrations/index.js";
 import { createStaffModule, requireRole, sameOriginForWrites } from "./modules/staff/index.js";
 
 /** Builds the Express app. Everything environment-specific is passed in. */
-export function createApp({ db, sender, config, clock, generateCode, logger, renderPdf, driveEndpoints, pdfLimits, frontendDist, healthTimeoutMs, healthCacheMs }) {
+export function createApp({ db, sender, config, clock, generateCode, logger, renderPdf, driveEndpoints, pdfLimits, frontendDist, healthTimeoutMs, healthCacheMs, paymentProviderOverride }) {
   const app = express();
   app.disable("x-powered-by");
   // How many reverse proxies in front of this server are trusted (0 = none). Express then takes the client address from
@@ -54,11 +55,18 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   const pdfStorage = config.pdfStorage ?? { mode: "disabled", drive: null, missing: [], rootName: "Young Edsplorer" };
   const drive = pdfStorage.drive ? createDriveClient({ ...pdfStorage.drive, ...driveEndpoints }) : null;
   const tripDocuments = createTripDocumentsModule({ db, drive, deploymentTemplateKey: config.staff?.deploymentTemplateKey ?? null, rootName: pdfStorage.rootName, logger });
+  // Online payment: "mock" (a simulated provider, no money) or off. Decided here once, so every module agrees.
+  const paymentProvider = (config.payments?.provider ?? "disabled") === "mock" ? "mock" : null;
   const onboarding = createOnboardingModule({
     db, requireSession: requireSession(auth.service), renderPdf, logger, pdfRendering: config.pdfRendering,
     drive, driveRootName: pdfStorage.rootName, pdfStorageNote: { mode: pdfStorage.mode, missing: pdfStorage.missing }, limits: pdfLimits,
+    paymentProvider,
   });
-  const enrolments = createEnrolmentsModule({ db, catalog: catalog.service, requireSession: requireSession(auth.service), drive });
+  const enrolments = createEnrolmentsModule({ db, catalog: catalog.service, requireSession: requireSession(auth.service), drive, paymentProvider });
+  const payments = createPaymentsModule({
+    db, config: config.payments, onboarding: onboarding.service, requireSession: requireSession(auth.service), clock, logger,
+    requireBinding: config.staff?.requireBinding === true, providerOverride: paymentProviderOverride,
+  });
 
   const admin = express.Router();
   admin.use((req, res, next) => {
@@ -91,6 +99,8 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   app.use(registrations.mountPath, portalIdentity, registrations.router);
   app.use(auth.mountPath, portalIdentity, auth.router);
   app.use(onboarding.mountPath, onboarding.router);
+  app.use(payments.paymentPath, portalIdentity, payments.routers.payment);
+  app.use(payments.receiptPath, portalIdentity, payments.routers.receipt);
   app.use(enrolments.mountPath, portalIdentity, enrolments.router);
   app.use("/api/admin", portalIdentity, admin);
   app.use("/api/join", portalIdentity, catalog.joinRouter);
@@ -101,5 +111,5 @@ export function createApp({ db, sender, config, clock, generateCode, logger, ren
   app.use(notFoundHandler);
   app.use(createErrorHandler({ logger }));
 
-  return { app, lifecycle: { beginShutdown: health.beginShutdown }, health, services: { itinerary: itinerary.service, itineraryOperations: itinerary.operations, tripDocuments: tripDocuments.service, staffManagement: staff.management, catalogService: catalog.service, staff: staff.service, catalog: catalog.service, emailOtp: emailOtp.service, registrations: registrations.service, auth: auth.service, onboarding: onboarding.service, enrolments: enrolments.service, passwordGate } };
+  return { app, lifecycle: { beginShutdown: health.beginShutdown }, health, services: { itinerary: itinerary.service, itineraryOperations: itinerary.operations, tripDocuments: tripDocuments.service, staffManagement: staff.management, catalogService: catalog.service, staff: staff.service, catalog: catalog.service, emailOtp: emailOtp.service, registrations: registrations.service, auth: auth.service, onboarding: onboarding.service, payments: payments.service, enrolments: enrolments.service, passwordGate } };
 }

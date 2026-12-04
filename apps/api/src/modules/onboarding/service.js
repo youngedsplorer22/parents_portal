@@ -1,5 +1,6 @@
 import { withTransaction } from "../../db/transaction.js";
 import { AppError } from "../email-otp/errors.js";
+import { paymentRequiredError } from "../payments/errors.js";
 import { definitionsFor, getDefinition, roleKey } from "./definitions.js";
 import { applyComputed, checkDraft, computeProgress, sectionIds, todayIso, validateForm } from "./engine.js";
 import {
@@ -22,6 +23,7 @@ import { logoUrl } from "../catalog/logo.js";
 import { CURRENT_DECLARATION } from "./declaration.js";
 import { answerSections, renderRegistrationPdf } from "./pdf/registration-pdf.js";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { createWorkGate } from "../auth/work-gate.js";
 import { createPdfStorage } from "../pdf-storage/service.js";
 import { serverBusyError } from "../auth/errors.js";
@@ -65,6 +67,8 @@ export function createOnboardingService({
   drive = null,
   driveRootName = "Young Edsplorer",
   pdfStorageNote = { mode: "disabled", missing: [] },
+  // "mock" when the simulated payment provider is on: a paid trip is then submitted ONLY through a verified payment.
+  paymentProvider = null,
 }) {
   const pdfGate = createWorkGate(pdfRendering);
   const pdfCache = new Map(); // fingerprint of the model -> { at, pdf: Promise<Buffer> }, oldest first
@@ -126,7 +130,7 @@ export function createOnboardingService({
           destination: t.destination,
           academicYear: t.academic_year,
           tourType: t.tour_type,
-          payment: paymentView(t.payment_mode),
+          payment: paymentView(t.payment_mode, paymentProvider),
         }
       : null;
 
@@ -215,38 +219,89 @@ export function createOnboardingService({
    * `version` makes sure the user is submitting what they last saw.
    * The declaration acceptance and typed signature are written in the same UPDATE, with the server's time.
    */
-  async function submit(auth, { version, enrolmentId, data, declarationVersion, signatureName }) {
+  function assertSubmissionFields({ declarationVersion, signatureName }) {
     if (declarationVersion !== CURRENT_DECLARATION.version || typeof signatureName !== "string" || !signatureName.trim()) {
       throw new AppError(400, "VALIDATION_ERROR", "Invalid request.", {
         fields: [{ path: "signatureName", message: "Accept the declaration and type your full name to submit." }],
       });
     }
-    const committed = await withTransaction(db, async (client) => {
-      const trip = await contextFor(client, auth, enrolmentId);
-      const row = await repo.findForContext(client, auth.registrationId, trip?.enrolment_id ?? null, { lock: true });
-      if (!row) throw noDraftError();
-      if (row.status === "submitted") throw alreadySubmittedError(row.submitted_at);
-      if (row.version !== version) throw versionConflictError(row.version);
+  }
 
-      const def = getDefinition(row.tour_type, row.participant_role);
-      // Answers sent with the submission are the ones on the parent's review page: clean them like a draft save would
-      // (unknown or malformed answers are refused by name) and check THOSE, so the page and the check can never differ.
-      const answers = data === undefined ? row.data : applyComputed(def, checkDraft(def, data), today() ?? todayIso());
-      const errors = validateForm(def, answers, today());
-      if (Object.keys(errors).length > 0) {
-        // Field NAMES only, never answers: shows which keys the server really holds when a page says it is complete.
-        logger.warn?.(`[onboarding] submit refused (version ${row.version}, tour ${row.tour_type}, role ${row.participant_role}): stored=[${Object.keys(row.data).sort()}] sent=[${data === undefined ? "none" : Object.keys(answers).sort()}] rejected=[${Object.keys(errors).sort()}]`);
-        throw formIncompleteError(errors);
-      }
+  /**
+   * The submission itself, inside the caller's transaction: lock the row, check the answers completely, mark it submitted.
+   * `viaPayment` is true only when the payment service calls this after a VERIFIED payment; the public route never sets it.
+   */
+  async function submitWithin(client, auth, { version, enrolmentId, data, declarationVersion, signatureName }, { viaPayment = false } = {}) {
+    const trip = await contextFor(client, auth, enrolmentId);
+    // With online payment on, a paid registration is submitted only by a verified payment, never by calling submit directly.
+    if (paymentProvider && trip?.payment_mode === "payment" && !viaPayment) throw paymentRequiredError();
+    const row = await repo.findForContext(client, auth.registrationId, trip?.enrolment_id ?? null, { lock: true });
+    if (!row) throw noDraftError();
+    if (row.status === "submitted") throw alreadySubmittedError(row.submitted_at);
+    if (row.version !== version) throw versionConflictError(row.version);
 
-      // The age is recalculated with today's date, so the submitted answers carry the age on the day of submission.
-      const finalData = applyComputed(def, answers, today() ?? todayIso());
-      const submitted = await repo.markSubmitted(client, row.id, { data: finalData, declarationVersion, signatureName: signatureName.trim() });
-      return { form: toForm(submitted), formId: submitted.id };
-    });
+    const def = getDefinition(row.tour_type, row.participant_role);
+    // Answers sent with the submission are the ones on the parent's review page: clean them like a draft save would
+    // (unknown or malformed answers are refused by name) and check THOSE, so the page and the check can never differ.
+    const answers = data === undefined ? row.data : applyComputed(def, checkDraft(def, data), today() ?? todayIso());
+    const errors = validateForm(def, answers, today());
+    if (Object.keys(errors).length > 0) {
+      // Field NAMES only, never answers: shows which keys the server really holds when a page says it is complete.
+      logger.warn?.(`[onboarding] submit refused (version ${row.version}, tour ${row.tour_type}, role ${row.participant_role}): stored=[${Object.keys(row.data).sort()}] sent=[${data === undefined ? "none" : Object.keys(answers).sort()}] rejected=[${Object.keys(errors).sort()}]`);
+      throw formIncompleteError(errors);
+    }
+
+    // The age is recalculated with today's date, so the submitted answers carry the age on the day of submission.
+    const finalData = applyComputed(def, answers, today() ?? todayIso());
+    const submitted = await repo.markSubmitted(client, row.id, { data: finalData, declarationVersion, signatureName: signatureName.trim() });
+    return { form: toForm(submitted), formId: submitted.id };
+  }
+
+  /**
+   * Validates the SAVED draft completely and marks it submitted, in one
+   * transaction. The row is locked, so two concurrent submits cannot both win.
+   * `version` makes sure the user is submitting what they last saw.
+   * The declaration acceptance and typed signature are written in the same UPDATE, with the server's time.
+   */
+  async function submit(auth, args) {
+    assertSubmissionFields(args);
+    const committed = await withTransaction(db, (client) => submitWithin(client, auth, args));
     // The submission is committed. Keeping a copy of the PDF in Drive happens afterwards, in the background: it never
     // delays the parent and nothing that goes wrong there can change or lose the registration.
     return { form: committed.form, pdf: await afterSubmit(committed.formId) };
+  }
+
+  /**
+   * For the payment service, inside ITS transaction: the caller's own enrolment (locked) with its trip, for a payment to start.
+   * Returns { trip, row } where trip carries payment_mode, template facts and the trip id.
+   */
+  async function lockEnrolmentForPayment(client, auth, enrolmentId) {
+    if (!enrolmentId) throw registrationNotFoundError();
+    const trip = await contextFor(client, auth, enrolmentId);
+    if (!trip?.enrolment_id) throw registrationNotFoundError();
+    const row = await repo.findForContext(client, auth.registrationId, trip.enrolment_id, { lock: true });
+    if (!row) throw registrationNotFoundError();
+    return { trip, row };
+  }
+
+  /**
+   * Before a payment starts: checks the answers exactly as the final submission will, and saves them as the draft so the
+   * registration the payment will submit is the one the parent reviewed. Returns the draft's new version.
+   */
+  async function prepareForPayment(client, { row, data, declarationVersion, signatureName, version }) {
+    assertSubmissionFields({ declarationVersion, signatureName });
+    if (row.status === "submitted") throw alreadySubmittedError(row.submitted_at);
+    if (row.version !== version) throw versionConflictError(row.version);
+    const def = getDefinition(row.tour_type, row.participant_role);
+    const answers = data === undefined ? row.data : applyComputed(def, checkDraft(def, data), today() ?? todayIso());
+    const errors = validateForm(def, answers, today());
+    if (Object.keys(errors).length > 0) throw formIncompleteError(errors);
+    // Unchanged answers (the normal case: the page autosaved them) are not saved again, so a failed payment leaves the form at the
+    // very version the browser holds, and a retry needs no reload.
+    if (isDeepStrictEqual(answers, row.data)) return row.version;
+    const saved = await repo.updateDraft(client, row.id, { data: answers, currentSection: REVIEW, percent: computeProgress(def, answers, today()).percent });
+    if (!saved) throw alreadySubmittedError(row.submitted_at);
+    return saved.version;
   }
 
   async function afterSubmit(formId) {
@@ -393,6 +448,10 @@ export function createOnboardingService({
     getState,
     saveDraft,
     submit,
+    submitWithin,
+    afterSubmit,
+    lockEnrolmentForPayment,
+    prepareForPayment,
     discardDraft,
     submittedPdf,
     pdfStatus,

@@ -17,7 +17,7 @@ const tripView = (t) => ({ school: t.schoolName, title: t.title, destination: t.
  */
 const DOCUMENT_TYPES = new Set(["itinerary", "insurance", "transport"]);
 
-export function createEnrolmentService({ db, catalog, drive = null }) {
+export function createEnrolmentService({ db, catalog, drive = null, paymentProvider = null }) {
   async function enrol(auth, publicTrip, portal = null) {
     return withTransaction(db, async (client) => {
       const trip = await catalog.resolvePublicTripForRegistration(client, publicTrip, { portal });
@@ -38,7 +38,7 @@ export function createEnrolmentService({ db, catalog, drive = null }) {
       tourType: r.tour_type,
       academicYear: r.academic_year,
       enrolledAt: r.created_at,
-      payment: paymentView(r.payment_mode),
+      payment: paymentView(r.payment_mode, paymentProvider),
       form: r.form_status ? { status: r.form_status, progress: r.progress_percent, submittedAt: r.submitted_at } : null,
     }));
   }

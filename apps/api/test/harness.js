@@ -8,7 +8,7 @@ import { ACK, captureSender, counterCodes, fakeClock, registrationFields, testAu
 const SEC = 1000;
 
 /** The real app on a random local port, with a capturing sender and a controllable OTP clock. */
-export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passwordHashing, renderPdf, pdfRendering, drive, pdfStorage, trustProxyHops, frontendDist }) {
+export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passwordHashing, renderPdf, pdfRendering, drive, pdfStorage, trustProxyHops, frontendDist, payments, paymentProviderOverride }) {
   const clock = fakeClock();
   const sender = captureSender();
   const logged = [];
@@ -20,12 +20,14 @@ export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passw
     config: {
       trustProxyHops,
       portalSecrets,
+      payments, // { provider: "mock", amounts: { domestic_payment: paise } } switches the simulated payment on
       otp: testOtpConfig(), auth: testAuthConfig(auth), staff: testStaffConfig(staff), passwordHashing, pdfRendering,
       pdfStorage: pdfStorage ?? (drive ? { mode: "google-drive", drive: { clientId: drive.options.clientId, clientSecret: drive.options.clientSecret, refreshToken: drive.options.refreshToken, account: drive.options.account }, missing: [], rootName: "Young Edsplorer" } : undefined),
     },
     driveEndpoints: drive ? { apiBase: drive.options.apiBase, uploadBase: drive.options.uploadBase, tokenUrl: drive.options.tokenUrl, timeoutMs: 1500 } : undefined,
     clock,
     frontendDist, // optional: a built portal to serve (layout checks drive a real browser against it)
+    paymentProviderOverride, // optional: a test payment provider (e.g. one that fails)
     generateCode: counterCodes(),
     logger: { error: (m) => logged.push(m), warn: (m) => warned.push(m) },
     renderPdf,

@@ -8,7 +8,7 @@ import { createEnrolmentService } from "./service.js";
  *   requireSession - Express middleware from the auth module; sets req.auth
  *   drive    - optional Drive client; enables parent-facing document download
  */
-export function createEnrolmentsModule({ db, catalog, requireSession, drive = null }) {
-  const service = createEnrolmentService({ db, catalog, drive });
+export function createEnrolmentsModule({ db, catalog, requireSession, drive = null, paymentProvider = null }) {
+  const service = createEnrolmentService({ db, catalog, drive, paymentProvider });
   return { service, router: createEnrolmentRouter({ service, requireSession }), mountPath: "/api/enrolments" };
 }

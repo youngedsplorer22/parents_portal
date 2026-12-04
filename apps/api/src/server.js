@@ -74,6 +74,18 @@ if (storage.configured) {
   console.log("PDF storage: off (PDF_STORAGE=disabled). PDFs are made on request and nothing is saved to Google Drive.");
 }
 
+// Payment settings, names only (never a value): which portals can take a simulated payment.
+{
+  const pay = config.payments;
+  if (pay?.provider === "mock") {
+    const missing = [...(pay.missingAmounts ?? []), ...(pay.badAmounts ?? [])];
+    console.warn("Payments: SIMULATED (mock) payment is ON. No money is collected; receipts say so.");
+    if (missing.length > 0) console.warn(`Payments: not set or invalid, so that portal cannot take a payment yet: ${missing.join(", ")}.`);
+  } else {
+    console.log("Payments: off (PAYMENT_PROVIDER=disabled). Paid portals submit the registration directly, as before.");
+  }
+}
+
 // A second backend on the same port used to die with a raw stack trace while the OLD one kept answering,
 // which is easy to mistake for "the new settings don't work". Say exactly what is wrong instead.
 server.on("error", (err) => {

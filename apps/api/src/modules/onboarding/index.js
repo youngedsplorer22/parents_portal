@@ -9,8 +9,8 @@ export { getDefinition, definitionsFor } from "./definitions.js";
  *   requireSession - Express middleware from the auth module; sets req.auth
  *   renderPdf    - optional, replaces the PDF renderer (tests); logger - { error } (optional)
  */
-export function createOnboardingModule({ db, requireSession, today, renderPdf, logger, pdfRendering, drive, driveRootName, pdfStorageNote, limits }) {
-  const service = createOnboardingService({ db, today, renderPdf, logger, pdfRendering, drive, driveRootName, pdfStorageNote });
+export function createOnboardingModule({ db, requireSession, today, renderPdf, logger, pdfRendering, drive, driveRootName, pdfStorageNote, limits, paymentProvider = null }) {
+  const service = createOnboardingService({ db, today, renderPdf, logger, pdfRendering, drive, driveRootName, pdfStorageNote, paymentProvider });
   const router = createOnboardingRouter({ service, requireSession, ...(limits ? { limits } : {}) });
   return { router, service, mountPath: "/api/onboarding" };
 }

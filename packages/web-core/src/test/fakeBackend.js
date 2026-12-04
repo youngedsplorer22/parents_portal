@@ -31,6 +31,11 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
     saveDelayMs: 0,
     join, // the one public trip page this fake server accepts at registration
     trip: null, // the trip the signed-in account is currently enrolled in
+    paymentOnline: false, // the simulated payment is on (paid trips report payment status "mock")
+    paymentAmountMinor: 1298000, // the server's own configured price, never sent by the page
+    paymentOutcome: "success", // what the next payment does: "success" or a failure code
+    payments: [], // the transactions made
+    receipts: {}, // txnid -> receipt
     pastForms: [], // forms from earlier enrolments
     currentId: null, // the current trip enrolment's id (like the real trip_enrolments.id)
     others: {}, // earlier enrolments: id -> { trip, form }
@@ -52,7 +57,7 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
     tripDocuments: {},
   };
   const newId = () => `00000000-0000-4000-9000-${String(++state.seq).padStart(12, "0")}`;
-  const payment = (t) => (t?.paymentMode === "payment" ? { required: true, status: "not_configured" } : { required: false, status: "not_required" });
+  const payment = (t) => (t?.paymentMode === "payment" ? { required: true, status: state.paymentOnline ? "mock" : "not_configured" } : { required: false, status: "not_required" });
   const isJoin = (a) => Boolean(state.join && a && ["school", "branch", "trip"].every((k) => a[k] === state.join.address[k]));
   // Like the real server's trip view: the school's own address words and (when the server still holds one) its logo address.
   const tripBody = (t) => t && { school: t.school, branch: t.branch ?? null, schoolLogo: t.schoolLogo ?? null, address: t.address ?? null, title: t.title, destination: t.destination ?? null, academicYear: t.academicYear ?? null, tourType: t.tourType, payment: payment(t) };
@@ -257,6 +262,29 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
       if (state.pdfStatus === "failed") state.pdfStatus = "pending";
       return reply(state.pdfStatus === "pending" ? 202 : 200, { pdf: { status: state.pdfStatus } });
     }),
+    // The simulated payment, like the server: the amount is the server's own (the request has none), and the form is submitted
+    // (and locked) only when the payment succeeds. A failed payment changes nothing.
+    "POST /api/payment/initiate": async (raw) => {
+      if (!state.paymentOnline) return apiError(503, "PAYMENT_UNAVAILABLE");
+      if (state.trip?.paymentMode !== "payment") return apiError(409, "PAYMENT_NOT_REQUIRED");
+      if (state.paymentOutcome !== "success") {
+        state.payments.push({ status: "FAILED" });
+        return apiError(402, "PAYMENT_FAILED");
+      }
+      const submitted = await handlers["POST /api/onboarding/submit"](raw);
+      if (!submitted.ok) return submitted; // incomplete form, stale version...: no payment is made
+      const n = state.payments.length + 1;
+      const txnid = `YEM${String(n).padStart(18, "0")}`;
+      state.payments.push({ status: "MOCK_SUCCESS", txnid });
+      state.receipts[txnid] = {
+        receiptId: `YER${String(n).padStart(14, "0")}`, txnid, serviceName: `Young Edsplorer ${state.trip.tourType === "international" ? "International" : "Domestic"} Tour`,
+        school: state.trip.school, tripTitle: state.trip.title, destination: state.trip.destination ?? "", registrationReference: FAKE_REFERENCE,
+        amountMinor: state.paymentAmountMinor, amount: (state.paymentAmountMinor / 100).toFixed(2), currency: "INR", status: "MOCK_SUCCESS", paymentMode: "SIMULATED",
+        simulated: true, notice: "SIMULATED PAYMENT – NO MONEY COLLECTED", customerName: `${state.user.firstName} ${state.user.lastName}`, customerEmail: state.user.email,
+        paidAt: new Date().toISOString(),
+      };
+      return reply(201, { payment: { txnid, status: "MOCK_SUCCESS", simulated: true, replayed: false, registrationSubmitted: true } });
+    },
     "DELETE /api/onboarding": (body, query) => inScope(query.get("enrolment"), () => {
       if (state.form?.status === "submitted") return apiError(409, "FORM_SUBMITTED");
       state.form = null;
@@ -309,6 +337,8 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
       if (!doc) return apiError(404, "NOT_FOUND");
       return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), { status: 200, headers: { "Content-Type": doc.mimeType, "Content-Disposition": `inline; filename="${doc.displayName}"` } });
     }
+    const rc = method === "GET" && /^\/api\/receipt\/([A-Z0-9]+)$/.exec(path);
+    if (rc) return state.receipts[rc[1]] ? reply(200, { receipt: state.receipts[rc[1]] }) : apiError(404, "PAYMENT_NOT_FOUND");
     const handler = handlers[key];
     if (!handler) throw new Error(`Unexpected fetch: ${key}`);
     if (state.saveDelayMs && key === "PUT /api/onboarding") await new Promise((r) => setTimeout(r, state.saveDelayMs));

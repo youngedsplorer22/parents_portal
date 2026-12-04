@@ -13,6 +13,8 @@ import { guidanceFor } from "../../onboarding/guidance.js";
 import { SIGNATURE_MAX, signatureDate, signatureProblem } from "../../onboarding/signature.js";
 import { useAutosave } from "../../onboarding/useAutosave.js";
 import FieldControl from "./FieldControl.jsx";
+import PaymentReceipt from "./PaymentReceipt.jsx";
+import { fetchReceipt, initiatePayment, paymentErrorMessage } from "../../api/paymentApi.js";
 
 const REVIEW = "review";
 const SAVE_TEXT = {
@@ -50,6 +52,7 @@ export default function OnboardingWizard({
   destination = "", // the trip's destination, from the server (empty when there is none)
   declaration = null, // { version, text } from the server: what the parent accepts on submission
   paymentRequired = false, // the trip is a paid one (the server's word): the last step and its button say "payment"
+  paymentOnline = false, // the server takes the (simulated) payment: Make payment pays, then submits, then shows the receipt
 }) {
   const sectionIds = def.sections.map((s) => s.id);
   const [answers, setAnswers] = useState(form.data);
@@ -66,6 +69,11 @@ export default function OnboardingWizard({
   const [declared, setDeclared] = useState(false);
   const [signature, setSignature] = useState("");
   const submitGuard = useRef(false);
+  // The payment journey (paid trips with online payment on): idle -> validating -> processing -> payment_success ->
+  // receipt_loading -> receipt_open, or payment_failed (retry is safe: the server allows one live payment per registration).
+  const [pay, setPay] = useState({ phase: "idle", txnid: null, receipt: null });
+  const phase = pay.phase;
+  const busy = submitting || ["validating", "processing", "receipt_loading", "receipt_open"].includes(phase);
   const headingRef = useRef(null);
   const firstRender = useRef(true);
 
@@ -143,8 +151,28 @@ export default function OnboardingWizard({
     return goTo(id);
   };
 
+  /** Payment is confirmed by the server: fetch the receipt it issued and show it. The receipt can be re-fetched without paying again. */
+  const openReceipt = async (txnid) => {
+    setPay({ phase: "receipt_loading", txnid, receipt: null });
+    try {
+      const receipt = await fetchReceipt(txnid);
+      setPay({ phase: "receipt_open", txnid, receipt });
+    } catch (err) {
+      if (err?.code === "UNAUTHENTICATED") return onUnauthenticated();
+      // The payment itself went through and the registration is submitted: only the receipt could not be shown yet.
+      setPay({ phase: "payment_success", txnid, receipt: null });
+      setSubmitError("Your payment went through and your registration is submitted, but the receipt could not be shown. Press Show receipt to try again.");
+      return undefined;
+    }
+  };
+  // Closing the receipt is the parent's own choice: only then does the page move on, to the submitted dashboard.
+  const closeReceipt = () => {
+    setPay({ phase: "idle", txnid: null, receipt: null });
+    onSubmitted();
+  };
+
   const submit = async () => {
-    if (submitGuard.current) return;
+    if (submitGuard.current || (paymentOnline && !["idle", "payment_failed"].includes(phase))) return;
     setAttempted(true);
     setSubmitError("");
     const problems = Object.keys(clientErrors).length;
@@ -159,9 +187,23 @@ export default function OnboardingWizard({
     submitGuard.current = true;
     setSubmitting(true);
     try {
+      if (paymentRequired && paymentOnline) setPay({ phase: "validating", txnid: null, receipt: null });
       queue(answers, section);
       if (!(await autosave.flush())) {
         setSubmitError("We couldn't save your latest changes, so the form was not submitted. Please try again.");
+        return;
+      }
+      if (paymentRequired && paymentOnline) {
+        // The server verifies the payment, and only then submits and locks the registration and issues the receipt.
+        setPay({ phase: "processing", txnid: null, receipt: null });
+        const paid = await initiatePayment({
+          enrolmentId: enrolmentId ?? undefined,
+          version: autosave.version(),
+          data: toPayload(def, answers),
+          declarationVersion: declaration.version,
+          signatureName: signature.normalize("NFC").trim(),
+        });
+        await openReceipt(paid.txnid);
         return;
       }
       const submitted = await submitOnboarding(autosave.version(), {
@@ -172,6 +214,14 @@ export default function OnboardingWizard({
       });
       onSubmitted(submitted); // only now: the server has committed the submission
     } catch (err) {
+      if (paymentRequired && paymentOnline && err?.code && !["ALREADY_SUBMITTED", "FORM_SUBMITTED", "UNAUTHENTICATED"].includes(err.code)) {
+        // No receipt, nothing submitted: say why, keep every answer, and let the parent try again.
+        setPay({ phase: "payment_failed", txnid: null, receipt: null });
+        if (err.code === "FORM_INCOMPLETE") setServerErrors(fieldErrorsFrom(err));
+        if (err.code === "VERSION_CONFLICT") setConflict(true);
+        setSubmitError(paymentErrorMessage(err));
+        return;
+      }
       if (err?.code === "FORM_INCOMPLETE") {
         setServerErrors(fieldErrorsFrom(err));
         setSubmitError(onboardingErrorMessage(err));
@@ -197,6 +247,7 @@ export default function OnboardingWizard({
     } finally {
       submitGuard.current = false;
       setSubmitting(false);
+      setPay((p) => (p.phase === "validating" ? { phase: "idle", txnid: null, receipt: null } : p));
     }
   };
 
@@ -378,9 +429,16 @@ export default function OnboardingWizard({
                   <span>{submitError}</span>
                 </div>
               )}
-              <button className="primary-button submit-button" type="button" onClick={submit} disabled={submitting}>
-                {submitting ? (<><LoaderCircle size={18} className="spin" /> Submitting…</>) : (paymentRequired ? "Make payment" : "Submit registration")}
-              </button>
+              {phase === "payment_success" ? (
+                <button className="primary-button submit-button" type="button" onClick={() => { setSubmitError(""); openReceipt(pay.txnid); }}>
+                  Show receipt
+                </button>
+              ) : (
+                <button className="primary-button submit-button" type="button" onClick={submit} disabled={busy}>
+                  {busy ? (<><LoaderCircle size={18} className="spin" /> {paymentRequired && paymentOnline ? "Processing payment…" : "Submitting…"}</>) : (paymentRequired ? "Make payment" : "Submit registration")}
+                </button>
+              )}
+              {phase === "receipt_open" && pay.receipt && <PaymentReceipt receipt={pay.receipt} onClose={closeReceipt} />}
             </div>
           )}
 

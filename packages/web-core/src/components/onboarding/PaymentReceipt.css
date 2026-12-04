@@ -1,0 +1,81 @@
+/* The payment receipt: a full-screen sheet on screen, and (when printed or saved as PDF) only the sheet on white paper. */
+.receipt-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow-y: auto;
+  background: rgba(15, 23, 42, 0.55);
+  -webkit-overflow-scrolling: touch;
+}
+.receipt-scroll {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 720px);
+  margin: 0 auto;
+  padding: 24px 16px 32px;
+}
+.receipt-sheet {
+  padding: 28px 32px 24px;
+  border: 1px solid #d9e1ee;
+  border-radius: 16px;
+  background: #fff;
+  color: #17243a;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+}
+.receipt-head { display: flex; align-items: center; gap: 16px; padding-bottom: 16px; border-bottom: 2px solid #17243a; }
+.receipt-logo { height: 44px; width: auto; flex: none; }
+.receipt-title { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+.receipt-sub { margin: 2px 0 0; color: #5b6b86; font-size: 14px; }
+.receipt-simulated {
+  margin: 16px 0 0;
+  padding: 10px 14px;
+  border: 2px dashed #b45309;
+  border-radius: 10px;
+  background: #fff7e6;
+  color: #92400e;
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+.receipt-amount-label { margin: 20px 0 0; color: #5b6b86; font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+.receipt-amount { margin: 2px 0 8px; font-size: 38px; font-weight: 700; letter-spacing: -0.02em; }
+.receipt-grid { margin: 8px 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; }
+.receipt-row { padding: 10px 0; border-bottom: 1px solid #e6ebf3; break-inside: avoid; }
+.receipt-row dt { color: #5b6b86; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.receipt-row dd { margin: 3px 0 0; font-size: 15px; overflow-wrap: anywhere; }
+.receipt-foot { margin: 18px 0 0; color: #5b6b86; font-size: 12.5px; line-height: 1.5; }
+.receipt-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.receipt-actions .primary-button,
+.receipt-actions .secondary-button { margin-top: 0; min-height: 48px; width: 100%; }
+.receipt-actions .secondary-button { background: #fff; }
+
+@media (max-width: 560px) {
+  .receipt-scroll { padding: 12px 10px 24px; }
+  .receipt-sheet { padding: 20px 16px 18px; }
+  .receipt-grid { grid-template-columns: minmax(0, 1fr); }
+  .receipt-amount { font-size: 32px; }
+  .receipt-head { gap: 12px; }
+}
+
+/* Printing / Save as PDF: nothing but the receipt, on white, on one A4 page. The page behind (#root) is not printed, and
+   neither are the overlay's dimming or the buttons. */
+@media print {
+  @page { size: A4; margin: 14mm; }
+  html, body { background: #fff !important; height: auto !important; overflow: visible !important; }
+  #root { display: none !important; }
+  .receipt-overlay { position: static !important; inset: auto !important; overflow: visible !important; background: #fff !important; }
+  .receipt-scroll { width: 100% !important; margin: 0 !important; padding: 0 !important; }
+  .receipt-sheet {
+    border: 1px solid #94a3b8 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 12mm !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .receipt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .receipt-actions { display: none !important; }
+}

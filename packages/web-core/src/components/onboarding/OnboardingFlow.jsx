@@ -182,6 +182,7 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
         destination={state.trip?.destination ?? ""}
         declaration={state.declaration}
         paymentRequired={state.trip?.payment?.required === true}
+        paymentOnline={state.trip?.payment?.status === "mock"}
       />
     );
   }

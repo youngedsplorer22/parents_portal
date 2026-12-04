@@ -21,8 +21,8 @@ const asTrip = (t) =>
         destination: typeof t.destination === "string" ? t.destination : "",
         academicYear: typeof t.academicYear === "string" ? t.academicYear : "",
         tourType: t.tourType,
-        // what the server says about payment, from its records only; anything unexpected reads as "not set up"
-        payment: t.payment?.required === true ? { required: true, status: t.payment.status === "not_configured" ? "not_configured" : "unknown" } : { required: false, status: "not_required" },
+        // what the server says about payment, from its records only; "mock" = the simulated payment is on; anything unexpected is "unknown"
+        payment: t.payment?.required === true ? { required: true, status: ["not_configured", "mock"].includes(t.payment.status) ? t.payment.status : "unknown" } : { required: false, status: "not_required" },
       }
     : null;
 

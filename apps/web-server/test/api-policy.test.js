@@ -33,6 +33,10 @@ const PUBLIC = [
   ["GET", "/api/onboarding/pdf/status"],
   ["GET", `/api/onboarding/pdf/status?enrolment=${UUID}`],
   ["POST", "/api/onboarding/pdf/retry"],
+  // Paid trips: start a payment, read its status, read the receipt
+  ["POST", "/api/payment/initiate"],
+  ["GET", "/api/payment/YEM0123456789ABCDEF01/status"],
+  ["GET", "/api/receipt/YEM0123456789ABCDEF01"],
   ["GET", "/api/live-location"],
   ["GET", `/api/live-location?enrolment=${UUID}`],
   ["POST", "/api/live-location/start"],
