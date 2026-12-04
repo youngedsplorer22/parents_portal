@@ -10,6 +10,9 @@ import { loadConfig } from "../src/config.js";
 // The simulated payment: a paid parent pays (no money is collected), the registration is submitted ONLY after the payment is
 // verified on the server, and a receipt is issued. Everything runs against the local disposable test database.
 const pool = createTestPool();
+// These tests need the payment columns of migration 036. On a database without it, test/payments-compat.test.js is the check.
+const has036 = (await pool.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'onboarding_details' AND column_name = 'payment_status'")).rowCount > 0;
+const suite = has036 ? describe : describe.skip;
 const KEYS = { domestic_none: "key-dn", domestic_payment: "key-dp", international_none: "key-in", international_payment: "key-ip" };
 const AMOUNTS = { domestic_payment: 1298000, international_payment: 4550050 }; // paise: two different mock prices
 const PAYMENTS = { provider: "mock", amounts: AMOUNTS };
@@ -61,9 +64,21 @@ const portalOf = (trip) => ({ "x-portal-key": KEYS[trip.templateKey] });
 const payBody = (p, over = {}) => ({ enrolmentId: p.enrolmentId, version: p.version, data: p.data, ...ACK, ...over });
 const pay = (p, over, opts = {}) => h.api.post("/api/payment/initiate", payBody(p, over), { cookie: p.cookie, headers: portalOf(p.trip), ...opts });
 const formStatus = async (p) => (await pool.query("SELECT status FROM onboarding_details WHERE id = $1", [p.enrolmentId])).rows[0].status;
-const txnRows = async () => (await pool.query("SELECT * FROM payment_transactions ORDER BY created_at")).rows;
+// The payments recorded on registrations (one current attempt per registration; earlier failures are in `history`).
+const txnRows = async () => (await pool.query(
+  `SELECT id AS onboarding_id, payment_txnid AS txnid, payment_receipt_id AS receipt_id, payment_status AS status, payment_receipt_data AS receipt_data,
+          payment_amount_minor AS amount_minor, payment_attempts AS attempts, payment_history AS history, payment_failure_code AS failure_code,
+          payment_provider AS provider, payment_processing_mode AS processing_mode
+     FROM onboarding_details WHERE payment_status IS NOT NULL ORDER BY payment_started_at`)).rows;
+/** Writes a payment attempt straight into the database (as a bug or a person with database access might), to test the database's own rules. */
+let rawN = 0;
+const rawStart = (id, { provider = "mock", mode = "SIMULATED", txnid = `ZZ${String(++rawN).padStart(10, "0")}` } = {}) => pool.query(
+  `UPDATE onboarding_details SET payment_txnid = $2, payment_amount_minor = 100, payment_currency = 'INR', payment_provider = $3,
+          payment_processing_mode = $4, payment_status = 'PENDING', payment_submission = '{}'::jsonb, payment_started_at = now(),
+          payment_updated_at = now(), payment_attempts = payment_attempts + 1 WHERE id = $1`, [id, txnid, provider, mode]);
+const rawSet = (id, set, params = []) => pool.query(`UPDATE onboarding_details SET ${set} WHERE id = $1`, [id, ...params]);
 
-describe("a paid parent pays (simulated) and the registration is submitted only after the payment is verified", () => {
+suite("a paid parent pays (simulated) and the registration is submitted only after the payment is verified", () => {
   it("domestic paid: pays, registration is submitted and locked, a simulated receipt is issued with the server's amount", async () => {
     const p = await parent(await paidTrip("domestic"));
     const res = await pay(p);
@@ -110,18 +125,33 @@ describe("a paid parent pays (simulated) and the registration is submitted only 
     assert.equal(await formStatus(p), "submitted");
   });
 
-  it("the database refuses a plain SUCCESS for a mock transaction, and a MOCK_SUCCESS for a real provider", async () => {
+  it("the database refuses a plain SUCCESS for a mock payment, a MOCK_SUCCESS for a real provider, and a payment that skips PENDING", async () => {
+    const trip = await paidTrip("domestic");
+    const a = await parent(trip);
+    const receipt = "payment_receipt_id = 'YERTEST00000001', payment_receipt_data = '{}'::jsonb, payment_verified_at = now()";
+    // a payment cannot appear already finished
+    await assert.rejects(rawSet(a.enrolmentId, `payment_status = 'SUCCESS'`), /must start as PENDING/);
+    await rawStart(a.enrolmentId, { provider: "mock", mode: "SIMULATED" });
+    await assert.rejects(rawSet(a.enrolmentId, `payment_status = 'SUCCESS', ${receipt}`), /onboarding_payment_mock_chk/);
+    const b = await parent(trip);
+    await rawStart(b.enrolmentId, { provider: "payu", mode: "LIVE" });
+    await assert.rejects(rawSet(b.enrolmentId, `payment_status = 'MOCK_SUCCESS', ${receipt}`), /onboarding_payment_mock_chk/);
+    // a real provider cannot be "simulated", and a mock cannot be "live"
+    const c = await parent(trip);
+    await assert.rejects(rawStart(c.enrolmentId, { provider: "mock", mode: "LIVE" }), /onboarding_payment_mock_chk/);
+    await assert.rejects(rawStart(c.enrolmentId, { provider: "payu", mode: "SIMULATED" }), /onboarding_payment_mock_chk/);
+  });
+
+  it("a success is only recorded together with a submitted registration, a receipt and a verification time", async () => {
     const p = await parent(await paidTrip("domestic"));
-    await pay(p);
-    const [row] = await txnRows();
-    const insert = (provider, mode, status) => pool.query(
-      `INSERT INTO payment_transactions (txnid, receipt_id, onboarding_id, login_id, trip_id, template_key, amount_minor, provider, payment_mode, status, submission, verified_at, receipt_data)
-       VALUES ($1, $2, $3, $4, $5, 'domestic_payment', 100, $6, $7, $8, '{}'::jsonb, now(), '{}'::jsonb)`,
-      [`ZZ${Math.random().toString(36).slice(2, 12).toUpperCase()}`, `R${Math.random().toString(36).slice(2, 12).toUpperCase()}`, row.onboarding_id, row.login_id, row.trip_id, provider, mode, status],
-    );
-    await assert.rejects(insert("mock", "SIMULATED", "SUCCESS"), /payment_transactions_mock_chk/);
-    await assert.rejects(insert("mock", "LIVE", "MOCK_SUCCESS"), /payment_transactions_mock_chk/);
-    await assert.rejects(insert("payu", "LIVE", "MOCK_SUCCESS"), /payment_transactions_mock_chk/);
+    await rawStart(p.enrolmentId);
+    // paid but still a draft: refused
+    await assert.rejects(rawSet(p.enrolmentId, `payment_status = 'MOCK_SUCCESS', payment_receipt_id = 'YERTEST00000002', payment_receipt_data = '{}'::jsonb, payment_verified_at = now()`), /onboarding_payment_submitted_chk/);
+    // a success without a receipt: refused
+    await assert.rejects(rawSet(p.enrolmentId, `payment_status = 'MOCK_SUCCESS'`), /onboarding_payment_success_chk|onboarding_payment_submitted_chk/);
+    // the amount must be positive, the currency INR, the transaction id well formed
+    await assert.rejects(pool.query("UPDATE onboarding_details SET payment_amount_minor = 0 WHERE id = $1", [p.enrolmentId]), /cannot change|onboarding_payment_amount_chk/);
+    assert.equal(await formStatus(p), "draft");
   });
 
   it("the provider contract: the mock provider is SIMULATED and its only success word is MOCK_SUCCESS", () => {
@@ -133,7 +163,7 @@ describe("a paid parent pays (simulated) and the registration is submitted only 
   });
 });
 
-describe("who may pay, and for what", () => {
+suite("who may pay, and for what", () => {
   it("is refused without a session", async () => {
     const p = await parent(await paidTrip("domestic"));
     const res = await h.api.post("/api/payment/initiate", payBody(p), { headers: portalOf(p.trip) });
@@ -203,7 +233,7 @@ describe("who may pay, and for what", () => {
   });
 });
 
-describe("payment settings", () => {
+suite("payment settings", () => {
   it("a portal whose amount is not configured is blocked with a clear error, and nothing is saved or submitted", async () => {
     await h.close();
     await start({ payments: { provider: "mock", amounts: { international_payment: 5000 } } });
@@ -267,7 +297,7 @@ describe("payment settings", () => {
   });
 });
 
-describe("one payment per registration, whatever the client does", () => {
+suite("one payment per registration, whatever the client does", () => {
   it("a repeated request after success returns the same payment and creates nothing new", async () => {
     const p = await parent(await paidTrip("domestic"));
     const first = await pay(p);
@@ -302,16 +332,95 @@ describe("one payment per registration, whatever the client does", () => {
     assert.equal((await txnRows()).length, 1);
   });
 
-  it("a finished transaction cannot be edited or deleted, not even its amount (no one can mark it paid or change the price)", async () => {
+  it("a finished payment cannot be edited, and its registration cannot be deleted: not even the amount (no one can mark it paid or change the price)", async () => {
     const p = await parent(await paidTrip("domestic"));
     await pay(p);
-    await assert.rejects(pool.query("UPDATE payment_transactions SET amount_minor = 1"), /cannot change/);
-    await assert.rejects(pool.query("UPDATE payment_transactions SET status = 'FAILED'"), /cannot change/);
-    await assert.rejects(pool.query("DELETE FROM payment_transactions"), /never deleted/);
+    await assert.rejects(rawSet(p.enrolmentId, "payment_amount_minor = 1"), /successful payment cannot change/);
+    await assert.rejects(rawSet(p.enrolmentId, "payment_status = 'FAILED', payment_failure_code = 'X'"), /successful payment cannot change/);
+    await assert.rejects(rawSet(p.enrolmentId, "payment_txnid = 'ZZZZZZZZZZ'"), /successful payment cannot change/);
+    await assert.rejects(pool.query("DELETE FROM onboarding_details WHERE id = $1", [p.enrolmentId]), /never deleted/);
+    // the PDF status column is the one thing that may still change on a submitted registration
+    await rawSet(p.enrolmentId, `pdf = '{"status":"pending"}'::jsonb`);
+  });
+
+  it("a pending payment's identity, amount and provider cannot be changed, and it cannot be removed", async () => {
+    const p = await parent(await paidTrip("domestic"));
+    await rawStart(p.enrolmentId);
+    await assert.rejects(rawSet(p.enrolmentId, "payment_amount_minor = 5"), /cannot change/);
+    await assert.rejects(rawSet(p.enrolmentId, "payment_txnid = 'ZZZZZZZZZZ'"), /cannot change/);
+    await assert.rejects(rawSet(p.enrolmentId, "payment_provider = 'payu', payment_processing_mode = 'LIVE'"), /cannot change/);
+    await assert.rejects(rawSet(p.enrolmentId, "payment_status = NULL, payment_txnid = NULL"), /cannot be removed/);
+  });
+
+  it("a transaction id can be used only once across all registrations", async () => {
+    const trip = await paidTrip("domestic");
+    const a = await parent(trip);
+    const b = await parent(trip);
+    await rawStart(a.enrolmentId, { txnid: "ZZSAME0000001" });
+    await assert.rejects(rawStart(b.enrolmentId, { txnid: "ZZSAME0000001" }), /onboarding_details_payment_txnid_key/);
+  });
+
+  it("a payment can only be started on a draft registration, never on a submitted one", async () => {
+    const p = await parent(await paidTrip("domestic", "none")); // submitted by the plain route
+    await h.api.post("/api/onboarding/submit", { version: p.version, enrolmentId: p.enrolmentId, ...ACK }, { cookie: p.cookie });
+    assert.equal(await formStatus(p), "submitted");
+    await assert.rejects(rawStart(p.enrolmentId), /draft registration/);
+  });
+
+  it("while a payment is pending the answers cannot be changed or a second payment started; a stale pending payment expires and a new attempt works", async () => {
+    const p = await parent(await paidTrip("domestic"));
+    await rawStart(p.enrolmentId, { txnid: "ZZPENDING0001" });
+    const save = await h.api.put("/api/onboarding", { tourType: "domestic", data: p.data, currentSection: "review", version: p.version, enrolmentId: p.enrolmentId }, { cookie: p.cookie });
+    assert.equal(save.status, 409);
+    assert.equal(save.body.error.code, "PAYMENT_IN_PROGRESS");
+    const second = await pay(p);
+    assert.equal(second.status, 409);
+    assert.equal(second.body.error.code, "PAYMENT_IN_PROGRESS");
+    assert.equal(await formStatus(p), "draft");
+    // abandoned for over half an hour: it expires, is kept in the history, and the parent can pay
+    await rawSet(p.enrolmentId, "payment_updated_at = now() - interval '31 minutes'");
+    const retry = await pay(p);
+    assert.equal(retry.status, 201, JSON.stringify(retry.body));
+    const [row] = await txnRows();
+    assert.equal(row.status, "MOCK_SUCCESS");
+    assert.equal(row.attempts, 2);
+    assert.deepEqual(row.history.map((e) => [e.txnid, e.failureCode]), [["ZZPENDING0001", "EXPIRED"]]);
+  });
+
+  it("payment details are never part of the registration responses, the registration list or the registration PDF code", async () => {
+    const p = await parent(await paidTrip("domestic"));
+    const t = (await pay(p)).body.payment;
+    const secrets = [t.txnid, "MOCK_SUCCESS", "payment_", "receipt", "YER", "SIMULATED"];
+    const forms = JSON.stringify((await h.api.get(`/api/onboarding?enrolment=${p.enrolmentId}`, { cookie: p.cookie })).body);
+    const list = JSON.stringify((await h.api.get("/api/enrolments", { cookie: p.cookie })).body);
+    const session = JSON.stringify((await h.api.get("/api/auth/session", { cookie: p.cookie })).body);
+    for (const text of [forms, list, session]) for (const needle of secrets) assert.ok(!text.includes(needle), `${needle} must not appear`);
+    // and no registration or PDF module reads a payment column
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const dir = new URL("../src/modules/onboarding/", import.meta.url);
+    for (const f of readdirSync(dir).filter((n) => n.endsWith(".js"))) {
+      const code = readFileSync(new URL(f, dir), "utf8");
+      assert.doesNotMatch(code, /payment_(txnid|receipt|status|amount|provider|history|submission|processing|verified|failure)/, `${f} must not read payment columns`);
+    }
+  });
+
+  it("the old payment_transactions table is untouched and unused: nothing is written to it", async () => {
+    const p = await parent(await paidTrip("domestic"));
+    await pay(p);
+    assert.equal((await pool.query("SELECT to_regclass('public.payment_transactions') AS t")).rows[0].t, "payment_transactions");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM payment_transactions")).rows[0].n, 0);
+  });
+
+  it("a non-paid registration never gets payment data", async () => {
+    const p = await parent(await paidTrip("domestic", "none"));
+    const ok = await h.api.post("/api/onboarding/submit", { version: p.version, enrolmentId: p.enrolmentId, ...ACK }, { cookie: p.cookie });
+    assert.equal(ok.status, 200);
+    const row = (await pool.query("SELECT payment_status, payment_txnid, payment_attempts, payment_history FROM onboarding_details WHERE id = $1", [p.enrolmentId])).rows[0];
+    assert.deepEqual(row, { payment_status: null, payment_txnid: null, payment_attempts: 0, payment_history: [] });
   });
 });
 
-describe("a payment that fails", () => {
+suite("a payment that fails", () => {
   it("submits nothing, locks nothing, keeps the answers, issues no receipt, and a retry then works", async () => {
     const p = await parent(await paidTrip("domestic"));
     outcome = "CARD_DECLINED";
@@ -329,7 +438,7 @@ describe("a payment that fails", () => {
     // still editable: the answers can be saved again
     const resave = await h.api.put("/api/onboarding", { tourType: "domestic", data: p.data, currentSection: "review", version: state.body.form.version, enrolmentId: p.enrolmentId }, { cookie: p.cookie });
     assert.equal(resave.status, 200);
-    // retry succeeds and creates a NEW transaction; the failed one stays as a record
+    // retry succeeds with a NEW transaction id; the failed attempt is moved into the registration's payment history
     outcome = "success";
     // a failed payment itself did not move the version the browser holds, so a retry needs no reload
     assert.equal(state.body.form.version, p.version);
@@ -337,7 +446,13 @@ describe("a payment that fails", () => {
     assert.equal(retry.status, 201, JSON.stringify(retry.body));
     assert.notEqual(retry.body.payment.txnid, row.txnid);
     assert.equal(await formStatus(p), "submitted");
-    assert.deepEqual((await txnRows()).map((r) => r.status), ["FAILED", "MOCK_SUCCESS"]);
+    // one registration, one payment: the successful attempt is current, the failed one is kept in the history
+    const rows = await txnRows();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "MOCK_SUCCESS");
+    assert.equal(rows[0].attempts, 2);
+    assert.deepEqual(rows[0].history.map((e) => [e.txnid, e.failureCode]), [[row.txnid, "CARD_DECLINED"]]);
+    assert.equal(rows[0].failure_code, null);
   });
 
   it("an incomplete form or a missing declaration never starts a payment", async () => {

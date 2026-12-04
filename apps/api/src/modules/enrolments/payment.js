@@ -2,7 +2,7 @@
  * What the parent may be told about payment for a trip, from persisted records only.
  *
  * There is no real payment gateway. With the simulated provider switched on (PAYMENT_PROVIDER=mock) a paid trip reports
- * status "mock"; otherwise "not_configured". Payments themselves live in payment_transactions (modules/payments); nothing in
+ * status "mock"; otherwise "not_configured". Payments themselves live in the onboarding_details.payment_* columns (modules/payments); nothing in
  * this module may report success on its own.
  */
 export function paymentView(paymentMode, provider = null) {

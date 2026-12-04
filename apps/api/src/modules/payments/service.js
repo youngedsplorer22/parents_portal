@@ -25,7 +25,8 @@ const view = (t) => ({
 /**
  * Payments for paid trips. The provider (mock now, PayU later) is the only part that knows about a gateway; this service owns
  * who may pay, how much (server configuration only), that one enrolment has at most one live payment, the single atomic step
- * that records a verified success, issues the receipt AND submits the registration, and who may read what.
+ * that records a verified success, issues the receipt AND submits the registration, and who may read what. The payment lives on
+ * the registration's own row (onboarding_details.payment_* columns), so one registration can only ever hold one payment.
  *
  *   amounts   template key -> paise, from server configuration (null/absent: payment is blocked for that portal)
  *   requireBinding  when true, only a request carrying a verified portal key for THIS trip's portal may pay
@@ -48,6 +49,7 @@ export function createPaymentService({ db, provider, onboarding, amounts = {}, r
         const { rows } = await client.query("SELECT is_deployed FROM school_details WHERE id = $1", [trip.trip_id]);
         if (!rows[0]?.is_deployed) throw portalMismatchError();
       }
+      await repo.expireStale(client, row.id); // an attempt left PENDING for too long stops blocking
       const live = await repo.findLiveForEnrolment(client, row.id, { lock: true });
       if (live && SUCCESS.has(live.status)) return { txn: live, replay: true };
       if (live) throw paymentInProgressError();
@@ -56,10 +58,10 @@ export function createPaymentService({ db, provider, onboarding, amounts = {}, r
       if (!Number.isInteger(amountMinor) || amountMinor <= 0) throw paymentNotConfiguredError();
       const newVersion = await onboarding.prepareForPayment(client, { row, version, data, declarationVersion, signatureName });
       const txn = await repo.insertPending(client, {
-        txnid: provider.newTxnId(), onboardingId: row.id, loginId: auth.registrationId, tripId: trip.trip_id, templateKey,
-        amountMinor, provider: provider.name, paymentMode: provider.paymentMode,
+        txnid: provider.newTxnId(), onboardingId: row.id, amountMinor, provider: provider.name, paymentMode: provider.paymentMode,
         submission: { version: newVersion, declarationVersion, signatureName: signatureName.trim(), enrolmentId: row.id },
       });
+      if (!txn) throw paymentInProgressError();
       return { txn, replay: false };
     });
     if (started.replay) return { ...view(started.txn), replayed: true };
@@ -135,11 +137,15 @@ export function createPaymentService({ db, provider, onboarding, amounts = {}, r
     return txn;
   }
 
+  // Reading a payment or its receipt needs online payment to be on, and is refused before any database read otherwise (so these
+  // routes answer cleanly even where the payment columns do not exist yet).
   async function status(auth, txnid) {
+    if (!enabled()) throw paymentUnavailableError();
     return view(await ownTxn(auth, txnid));
   }
 
   async function receipt(auth, txnid) {
+    if (!enabled()) throw paymentUnavailableError();
     const txn = await ownTxn(auth, txnid);
     if (!SUCCESS.has(txn.status) || !txn.receipt_data) throw receiptNotAvailableError(txn.status);
     return { receipt: txn.receipt_data };

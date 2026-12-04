@@ -1,6 +1,7 @@
 import { withTransaction } from "../../db/transaction.js";
 import { AppError } from "../email-otp/errors.js";
-import { paymentRequiredError } from "../payments/errors.js";
+import { paymentInProgressError, paymentRequiredError } from "../payments/errors.js";
+import * as paymentRepo from "../payments/repository.js";
 import { definitionsFor, getDefinition, roleKey } from "./definitions.js";
 import { applyComputed, checkDraft, computeProgress, sectionIds, todayIso, validateForm } from "./engine.js";
 import {
@@ -203,6 +204,9 @@ export function createOnboardingService({
         return toForm(created);
       }
       if (row.status === "submitted") throw formSubmittedError();
+      // While a payment is being verified the answers it will submit must not change underneath it. Only asked when online payment is
+      // switched on, so with payments off a save never reads a payment column (which keeps it working before migration 036).
+      if (paymentProvider && (await paymentRepo.hasLivePending(client, row.id))) throw paymentInProgressError();
       if (row.tour_type !== tourType) throw tourLockedError();
       // version: null means "first save", and is accepted only while the pre-created trip enrolment row is still untouched
       // (version 1, no answers, no section). Once anything was saved, a save must name the version it last saw, so a stale or
