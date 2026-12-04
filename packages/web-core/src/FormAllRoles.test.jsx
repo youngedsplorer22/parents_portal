@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import AppRoutes from "./AppRoutes.jsx";
@@ -81,9 +82,39 @@ for (const [tour, payment] of PORTALS) {
         expect(items[i]).toHaveTextContent(s.title);
         expect(items[i].querySelector("svg.lucide-check")).not.toBeNull(); // every section is filled in: a tick each
       });
-      expect(items[def.sections.length]).toHaveTextContent("Review & submit");
+      // a paid portal ends with "Review and payment"; a non-paid one keeps "Review & submit"
+      expect(items[def.sections.length]).toHaveTextContent(payment === "payment" ? "Review and payment" : "Review & submit");
+      expect(items[def.sections.length]).not.toHaveTextContent(payment === "payment" ? "Review & submit" : "Review and payment");
       expect(items[0].querySelector("button")).toHaveAttribute("aria-current", "step");
       expect(screen.getByRole("progressbar", { name: "Form completion" })).toBeInTheDocument();
+    });
+
+    it(`the final button is ${payment === "payment" ? "Make payment" : "Submit registration"} and it runs the one existing submission (declaration and signature still required)`, async () => {
+      const user = userEvent.setup();
+      const def = getDefinition(tour, "student");
+      const trip = { address: { school: "abc-school", branch: "main", trip: "t-2027" }, school: "ABC School", title: "Trip", destination: "Somewhere", tourType: tour, paymentMode: payment };
+      const be = createFakeBackend({ signedIn: true, join: trip });
+      be.state.trip = trip;
+      be.state.currentId = "11111111-1111-4111-8111-111111111111";
+      be.state.form = { tourType: tour, role: "student", status: "draft", data: sample(def), currentSection: "review", version: 3, updatedAt: "2026-10-01T00:00:00.000Z" };
+      render(<MemoryRouter initialEntries={["/parent"]}><AppRoutes /></MemoryRouter>);
+      const paid = payment === "payment";
+      const label = paid ? "Make payment" : "Submit registration";
+      const other = paid ? "Submit registration" : "Make payment";
+      const button = await screen.findByRole("button", { name: label }, { timeout: 5000 });
+      expect(screen.queryByRole("button", { name: other })).toBeNull();
+      expect(screen.getByRole("heading", { name: paid ? "Review and payment" : "Review & submit" })).toBeInTheDocument();
+      // nothing is sent without the declaration and the typed signature, whatever the button says
+      await user.click(button);
+      expect(be.calls("POST /api/onboarding/submit")).toHaveLength(0);
+      expect(await screen.findByText("Please confirm the declaration to submit.")).toBeInTheDocument();
+      await user.click(screen.getByRole("checkbox", { name: /I confirm that the information provided/ }));
+      await user.type(screen.getByLabelText(/Full name \(Digital Signature\)/), "Asha Rao");
+      await user.click(button);
+      // the existing submission, once, and only that: no payment request exists to be made
+      expect(await screen.findByRole("heading", { name: "Registration submitted" })).toBeInTheDocument();
+      expect(be.calls("POST /api/onboarding/submit")).toHaveLength(1);
+      expect(be.calls().filter((c) => /pay/i.test(c.key))).toHaveLength(0);
     });
   });
 }

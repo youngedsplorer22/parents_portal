@@ -990,7 +990,8 @@ describe("heading, greeting and layout", () => {
     mount(be);
     await screen.findByRole("progressbar");
     expect(screen.queryByText(/Itinerary/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/payment/i)).not.toBeInTheDocument();
+    // no payment card or status on the form (the last step of a paid trip is called "Review and payment": that is its name, not a payment card)
+    expect(screen.queryByText(/payment (status|information)/i)).not.toBeInTheDocument();
     expect(document.querySelector(".trip-details")).toBeNull();
   });
 });

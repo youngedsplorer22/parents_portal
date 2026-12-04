@@ -73,7 +73,8 @@ describe("after submitting: the dashboard, with no automatic download", () => {
     open(be);
     await user.click(await screen.findByRole("checkbox", { name: /I confirm that the information provided/ }));
     await user.type(screen.getByLabelText(/Full name \(Digital Signature\)/), "Asha Rao");
-    await user.click(screen.getByRole("button", { name: "Submit registration" }));
+    // the trip in this test is a paid one: its final button says "Make payment" and runs the same submission
+    await user.click(screen.getByRole("button", { name: "Make payment" }));
     expect(await screen.findByRole("navigation", { name: "Dashboard sections" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Personal Details" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Registration submitted" })).toBeInTheDocument();

@@ -181,6 +181,7 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
         enrolmentId={state.enrolmentId}
         destination={state.trip?.destination ?? ""}
         declaration={state.declaration}
+        paymentRequired={state.trip?.payment?.required === true}
       />
     );
   }

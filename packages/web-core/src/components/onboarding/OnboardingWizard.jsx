@@ -49,6 +49,7 @@ export default function OnboardingWizard({
   enrolmentId = null, // which of the parent's registrations this form belongs to (checked by the server)
   destination = "", // the trip's destination, from the server (empty when there is none)
   declaration = null, // { version, text } from the server: what the parent accepts on submission
+  paymentRequired = false, // the trip is a paid one (the server's word): the last step and its button say "payment"
 }) {
   const sectionIds = def.sections.map((s) => s.id);
   const [answers, setAnswers] = useState(form.data);
@@ -82,7 +83,7 @@ export default function OnboardingWizard({
   const progress = useMemo(() => computeProgress(def, answers), [def, answers]);
   const clientErrors = useMemo(() => validateForm(def, answers), [def, answers]);
   const stepById = Object.fromEntries(progress.sections.map((s) => [s.id, s]));
-  const steps = [...def.sections, { id: REVIEW, title: "Review & submit" }];
+  const steps = [...def.sections, { id: REVIEW, title: paymentRequired ? "Review and payment" : "Review & submit" }];
   const index = steps.findIndex((s) => s.id === section);
   const current = steps[index];
 
@@ -378,7 +379,7 @@ export default function OnboardingWizard({
                 </div>
               )}
               <button className="primary-button submit-button" type="button" onClick={submit} disabled={submitting}>
-                {submitting ? (<><LoaderCircle size={18} className="spin" /> Submitting…</>) : "Submit registration"}
+                {submitting ? (<><LoaderCircle size={18} className="spin" /> Submitting…</>) : (paymentRequired ? "Make payment" : "Submit registration")}
               </button>
             </div>
           )}

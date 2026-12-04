@@ -810,11 +810,13 @@ button {
   color: var(--ink);
 }
 .onboarding-shell {
+  /* The content is capped at --shell-max and centred; the header band (below) is full width, its logo and buttons lining up with that content. */
+  --shell-max: 1680px;
+  --shell-pad: max(32px, calc((100vw - var(--shell-max)) / 2));
   width: 100%;
-  max-width: 1440px;
   min-height: 100%;
   margin: 0 auto;
-  padding: 0 32px 48px;
+  padding: 0 var(--shell-pad) 48px;
 }
 /* Compact branded header: Young Edsplorer, a thin divider, then the school's logo when it has one. */
 .portal-header {
@@ -826,8 +828,8 @@ button {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 16px;
-  margin: 0 -32px 28px;
-  padding: 10px 32px;
+  margin: 0 calc(-1 * var(--shell-pad, 32px)) 28px;
+  padding: 10px var(--shell-pad, 32px);
   background: rgba(255, 255, 255, 0.96);
   border-bottom: 1px solid var(--line);
   box-shadow: var(--shadow-sm);
@@ -1362,6 +1364,7 @@ button {
 }
 @media (max-width: 700px) {
   .onboarding-shell {
+    --shell-pad: 16px;
     padding: 0 16px 28px;
   }
   .portal-header {
@@ -1894,7 +1897,7 @@ button {
 /* ==========================================
    PARENT DASHBOARD (after the registration is submitted)
 ========================================== */
-.dashboard-shell { max-width: 1280px; }
+.dashboard-shell { --shell-max: 1680px; }
 .dashboard {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
@@ -2149,3 +2152,24 @@ button {
 @media (max-width: 1100px) {
   .declaration input { width: 24px; height: 24px; }
 }
+
+/* Parent screens on wide displays: answer lists run in columns (label beside value, several to a row) instead of hugging the
+   left edge of a very wide card, and the form fields use three columns once the panel is wide enough. */
+@media (min-width: 1100px) {
+  .summary-list {
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 10px 36px;
+  }
+  .summary-row {
+    display: grid;
+    grid-template-columns: minmax(96px, 38%) minmax(0, 1fr);
+    gap: 14px;
+    align-items: baseline;
+  }
+}
+@media (min-width: 1500px) {
+  .step-panel .form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+/* Tablets: the signature field and its line use the card's width up to a comfortable size. */
+.signature .input-wrap,
+.signature-preview { max-width: 520px; }

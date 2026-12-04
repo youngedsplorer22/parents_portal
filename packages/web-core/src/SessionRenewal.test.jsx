@@ -77,7 +77,7 @@ describe("parents: an expired access token is renewed without the parent noticin
     await user.click(await screen.findByRole("checkbox", { name: /I confirm that the information provided/ }));
     await user.type(screen.getByLabelText(/Full name \(Digital Signature\)/), "Meera Rao");
     be.state.accessExpired = true;
-    await user.click(screen.getByRole("button", { name: "Submit registration" }));
+    await user.click(screen.getByRole("button", { name: "Make payment" })); // TRIP is a paid trip
     expect(await screen.findByRole("navigation", { name: "Dashboard sections" })).toBeInTheDocument();
     // One submission recorded; signature persisted
     expect(be.state.submissions).toBe(1);
