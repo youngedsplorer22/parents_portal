@@ -216,7 +216,7 @@ describe("the forms follow the spreadsheets", () => {
   it("International teacher / team leader: nominee is 'with teacher', no 'Relation with student', team leader has no branch", async () => {
     const be = createFakeBackend({ signedIn: true });
     await pickValid(be, "international", "Team Leader");
-    await user.click(step(/^Step 3 Address,/));
+    await user.click(step(/^Step 3 Address/));
     expect(labelsOnScreen()).toEqual(["Address"]);
     await user.click(step(/Nominee/));
     expect(labelsOnScreen()).toEqual(["Nominee name", "Nominee relation with teacher"]);
@@ -291,9 +291,12 @@ describe("progress bar and percentage", () => {
     await user.type(field(/Nominee relation/), "Mother");
 
     const nav = screen.getByRole("navigation", { name: "Form sections" });
-    // no status words at all, visible or screen-reader-only
-    expect(nav.textContent).not.toMatch(/complete|incomplete|not complete/i);
-    expect(nav.querySelectorAll(".sr-only").length).toBeGreaterThan(0); // icon labels exist, but never those words
+    // no status words at all, visible or screen-reader-only: the progress bar says how far along the form is
+    expect(nav.textContent).not.toMatch(/complete|incomplete|not complete|checked|needs attention/i);
+    expect(nav.querySelectorAll(".sr-only")).toHaveLength(0);
+    expect([...nav.querySelectorAll("li")].map((li) => li.textContent.replace(/\s+/g, " ").trim())).toEqual([
+      "Step 1 Personal details", "Step 2 Nominee", "Step 3 Meals & health", "Step 4 Contact & remarks", "Step 5 Review & submit",
+    ]);
     // step numbers and names stay
     expect(step(/Personal details/)).toHaveTextContent("Step 1");
     expect(step(/Nominee/)).toHaveTextContent("Step 2");
@@ -301,7 +304,7 @@ describe("progress bar and percentage", () => {
     expect(step(/Review & submit/)).toHaveTextContent(/Step \d/);
     // icons: a tick for the finished step, an alert for the one that needs attention, current step highlighted
     expect(step(/Nominee/).querySelector("svg.lucide-check")).not.toBeNull();
-    expect(step(/Personal details/)).toHaveTextContent("needs attention");
+    expect(step(/Personal details/).querySelector("svg.lucide-circle-alert")).not.toBeNull(); // the alert icon stays
     expect(step(/Nominee/)).toHaveAttribute("aria-current", "step");
     expect(step(/Nominee/)).toHaveClass("current");
     // the unfinished step has no tick

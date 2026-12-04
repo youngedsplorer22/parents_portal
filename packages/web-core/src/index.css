@@ -2116,3 +2116,36 @@ button {
 .doc-preview-img-wrap { border: 1px solid var(--line); border-radius: var(--radius-lg, 12px); background: var(--canvas); padding: 12px; display: flex; justify-content: center; overflow: hidden; max-width: 100%; }
 .doc-preview-img { max-width: 100%; max-height: 400px; object-fit: contain; display: block; }
 .doc-preview-fallback { font-size: 0.8rem; color: var(--text-muted, #888); margin: 0; }
+
+/* Touch screens: text links that sit alone on a line get a finger-sized tap area (no change to how they look). */
+@media (max-width: 899px), (pointer: coarse) {
+  .doc-preview-fallback a,
+  .admin p > a[href] {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
+/* Small laptops and tablets held either way (up to 1100 px wide): the same finger-sized text controls as on phones, so a
+   1024 px tablet that reports a mouse-like pointer still gets comfortable targets. Larger screens are unchanged. */
+@media (max-width: 1100px) {
+  .text-button,
+  .text-link,
+  .back-link,
+  .auth-tab,
+  .admin .admin-account-link,
+  .admin-back {
+    min-height: 44px;
+  }
+  .text-button,
+  .back-link { display: inline-flex; align-items: center; justify-content: center; }
+  .text-button { min-width: 44px; }
+  .doc-preview-fallback a,
+  .admin p > a[href] { display: inline-flex; align-items: center; min-height: 44px; }
+}
+
+/* The declaration tick box is larger on touch-sized screens; its whole sentence is also a label, so tapping the words ticks it. */
+@media (max-width: 1100px) {
+  .declaration input { width: 24px; height: 24px; }
+}

@@ -15,8 +15,6 @@ import { useAutosave } from "../../onboarding/useAutosave.js";
 import FieldControl from "./FieldControl.jsx";
 
 const REVIEW = "review";
-// Screen-reader text for a step icon. Never the words "complete" / "incomplete": the sidebar shows a tick, not a status word.
-const STEP_ICON_LABEL = { complete: "checked", attention: "needs attention" };
 const SAVE_TEXT = {
   idle: "Your answers are saved automatically.",
   saving: "Saving…",
@@ -262,7 +260,6 @@ export default function OnboardingWizard({
                     <span className="step-marker"><StepIcon status={status} current={s.id === section} /></span>
                     <span className="step-label">
                       <span className="step-number">Step {i + 1}</span> {s.title}
-                      {STEP_ICON_LABEL[status] && <span className="sr-only">, {STEP_ICON_LABEL[status]}</span>}
                     </span>
                   </button>
                 </li>

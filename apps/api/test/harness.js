@@ -8,7 +8,7 @@ import { ACK, captureSender, counterCodes, fakeClock, registrationFields, testAu
 const SEC = 1000;
 
 /** The real app on a random local port, with a capturing sender and a controllable OTP clock. */
-export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passwordHashing, renderPdf, pdfRendering, drive, pdfStorage, trustProxyHops }) {
+export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passwordHashing, renderPdf, pdfRendering, drive, pdfStorage, trustProxyHops, frontendDist }) {
   const clock = fakeClock();
   const sender = captureSender();
   const logged = [];
@@ -25,6 +25,7 @@ export async function startApp({ db, auth = {}, staff = {}, portalSecrets, passw
     },
     driveEndpoints: drive ? { apiBase: drive.options.apiBase, uploadBase: drive.options.uploadBase, tokenUrl: drive.options.tokenUrl, timeoutMs: 1500 } : undefined,
     clock,
+    frontendDist, // optional: a built portal to serve (layout checks drive a real browser against it)
     generateCode: counterCodes(),
     logger: { error: (m) => logged.push(m), warn: (m) => warned.push(m) },
     renderPdf,

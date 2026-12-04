@@ -72,7 +72,8 @@ for (const [tour, payment] of PORTALS) {
       be.state.form = { tourType: tour, role: "student", status: "draft", data: sample(def), currentSection: def.sections[0].id, version: 3, updatedAt: "2026-10-01T00:00:00.000Z" };
       render(<MemoryRouter initialEntries={["/parent"]}><AppRoutes /></MemoryRouter>);
       const nav = await screen.findByRole("navigation", { name: "Form sections" });
-      expect(nav.textContent).not.toMatch(/complete|incomplete/i);
+      expect(nav.textContent).not.toMatch(/complete|incomplete|checked|needs attention/i);
+      expect(nav.querySelectorAll(".sr-only")).toHaveLength(0);
       const items = nav.querySelectorAll("li");
       expect(items).toHaveLength(def.sections.length + 1);
       def.sections.forEach((s, i) => {
