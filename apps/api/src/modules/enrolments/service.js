@@ -18,11 +18,20 @@ const tripView = (t) => ({ school: t.schoolName, title: t.title, destination: t.
 const DOCUMENT_TYPES = new Set(["itinerary", "insurance", "transport"]);
 
 export function createEnrolmentService({ db, catalog, drive = null, paymentProvider = null }) {
-  async function enrol(auth, publicTrip, portal = null) {
+  async function enrol(auth, publicTrip, portal = null, participantRole = undefined) {
     return withTransaction(db, async (client) => {
       const trip = await catalog.resolvePublicTripForRegistration(client, publicTrip, { portal });
-      const { id, created } = await repo.insertEnrolment(client, { registrationId: auth.registrationId, tripId: trip.tripId });
+      const { id, created } = await repo.insertEnrolment(client, { registrationId: auth.registrationId, tripId: trip.tripId, ...(participantRole ? { participantRole } : {}) });
       return { enrolled: true, created, enrolmentId: id, trip: tripView(trip) };
+    });
+  }
+
+  /** Read-only: does the caller already have a registration in this (public, open) trip? Lets the page ask for a role only when joining anew. */
+  async function status(auth, publicTrip, portal = null) {
+    return withTransaction(db, async (client) => {
+      const trip = await catalog.resolvePublicTripForRegistration(client, publicTrip, { portal });
+      const found = await repo.findEnrolment(client, auth.registrationId, trip.tripId);
+      return { enrolled: Boolean(found), enrolmentId: found?.id ?? null, trip: tripView(trip) };
     });
   }
 
@@ -108,5 +117,5 @@ export function createEnrolmentService({ db, catalog, drive = null, paymentProvi
     return { bytes, mimeType: found.mime_type, displayName: found.display_name };
   }
 
-  return { enrol, list, legacy, resume, itinerary, listDocuments, downloadDocument };
+  return { enrol, status, list, legacy, resume, itinerary, listDocuments, downloadDocument };
 }

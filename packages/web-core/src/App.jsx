@@ -1,3 +1,4 @@
+import { useOptionalNavigate } from "./useOptionalNavigate.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
@@ -556,7 +557,8 @@ function LoginForm({ onAuthenticated, notice, join = null }) {
  * checks it on every request that uses it. On the plain homepage (/) there is no trip at all.
  * `enrolmentId` (from /registrations/:id) opens one of the parent's own registrations. Both still need the parent to be signed in, and the server checks ownership.
  */
-export default function App({ join = null, enrolmentId = null, existingOnly = false, initialTab = "register" }) {
+export default function App({ join = null, enrolmentId = null, existingOnly = false, initialTab = "register", returnTo = null }) {
+  const navigate = useOptionalNavigate();
   const [activeTab, setActiveTab] = useState(initialTab);
   // "loading" until the server says whether there is a valid session (HttpOnly cookie).
   const [session, setSession] = useState({ status: "loading", user: null });
@@ -579,7 +581,9 @@ export default function App({ join = null, enrolmentId = null, existingOnly = fa
     }
     setNotice("");
     setSession({ status: "authenticated", user });
-  }, []);
+    // Reached from a trip's page: go back to that trip (its own page re-checks it and joins or resumes the registration).
+    if (returnTo && navigate) navigate(returnTo, { replace: true });
+  }, [returnTo, navigate]);
   const signedOut = useCallback((message = "") => {
     setNotice(message);
     setActiveTab("login");

@@ -2,7 +2,7 @@ import { Link, useParams } from "react-router-dom";
 import { LoaderCircle } from "lucide-react";
 import PortalHeader from "../components/PortalHeader.jsx";
 import { ClosedLink, NotSetUp } from "../portal/PortalNotice.jsx";
-import { isOldToken, pagePath } from "./address.js";
+import { isOldToken, loginPath, pagePath } from "./address.js";
 import RetiredLink from "./RetiredLink.jsx";
 import { brandedInfo, useDeploymentGuard } from "./useDeploymentGuard.js";
 import { usePublicTrip } from "./usePublicTrip.js";
@@ -27,8 +27,8 @@ export default function JoinPage() {
 
   // /join/<school>/<trip>/<old token> from the retired links has the same shape: explain it, look nothing up.
   if (isOldToken(trip)) return <RetiredLink />;
-  if (guard.state === "unset") return <NotSetUp />;
-  if (guard.state === "closed") return <ClosedLink />;
+  if (guard.state === "unset") return <NotSetUp address={address} />;
+  if (guard.state === "closed") return <ClosedLink address={address} />;
 
   return (
     <main className="parent-portal">
@@ -42,7 +42,7 @@ export default function JoinPage() {
             <div className="join-body">
               <h1 className="join-school">This page can't be opened</h1>
               <div className="status-message error" role="alert"><span>{current.message}</span></div>
-              <p className="join-caption">Already registered? <Link to="/parent/login">Log in to continue</Link></p>
+              <p className="join-caption">Already registered? <Link to={loginPath(address)}>Log in to continue</Link></p>
             </div>
           )}
           {info && (

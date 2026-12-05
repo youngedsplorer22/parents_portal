@@ -20,9 +20,24 @@ export async function insertLoginDetails(q, r) {
            participant_role = EXCLUDED.participant_role,
            updated_at = clock_timestamp()
      WHERE login_details.email_verified_at IS NULL
+       AND login_details.role = 'parent'
      RETURNING id, created_at`,
     [r.email, r.firstName, r.lastName, r.phone, r.passwordHash, r.verifiedAt, r.participantRole ?? null],
   );
   return rows[0];
+}
+
+/**
+ * The existing parent account for an email, when it may be signed in: a verified, enabled login of role 'parent'.
+ * Sales, other staff and system rows (and disabled or unverified ones) are never returned, so registration can never
+ * sign anyone into, or change, an account that is not a parent's.
+ */
+export async function findActiveParentByEmail(q, email) {
+  const { rows } = await q.query(
+    `SELECT id, created_at FROM login_details
+      WHERE email_normalized = $1 AND role = 'parent' AND disabled_at IS NULL AND email_verified_at IS NOT NULL`,
+    [email],
+  );
+  return rows[0] ?? null;
 }
 

@@ -1,12 +1,13 @@
 import { LoaderCircle, LogOut } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useInRouterContext, useNavigate } from "react-router-dom";
+import { useOptionalNavigate } from "../../useOptionalNavigate.js";
 import { logout } from "../../api/authApi.js";
-import { enrolInTrip, enrolmentErrorMessage, resumeTarget } from "../../api/enrolmentApi.js";
+import { enrolInTrip, enrolmentErrorMessage, enrolmentStatus, resumeTarget } from "../../api/enrolmentApi.js";
 import { loadOnboarding, onboardingErrorMessage, saveDraft } from "../../api/onboardingApi.js";
 import { logoForSchool } from "../../portal/deployment.js";
 import { usePortal } from "../../portal/PortalContext.jsx";
 import PortalHeader from "../PortalHeader.jsx";
+import RolePicker from "./RolePicker.jsx";
 import OnboardingWizard from "./OnboardingWizard.jsx";
 import ParentDashboard from "../dashboard/ParentDashboard.jsx";
 import { NoTripYet, SeveralRegistrations } from "./ResumeNotices.jsx";
@@ -24,13 +25,6 @@ import TourPicker from "./TourPicker.jsx";
  *  - otherwise (plain homepage) the server decides: no registration -> ask them to open their school's trip page;
  *    exactly one -> open it; several -> a short message asking them to open their school's trip link (no list, no guess).
  */
-/** The router's navigate when this page is inside one (it always is in the app); null in a bare unit test. */
-function useOptionalNavigate() {
-  const inRouter = useInRouterContext(); // fixed for the life of the component, so the hook order never changes
-  // eslint-disable-next-line react-hooks/rules-of-hooks
-  return inRouter ? useNavigate() : null;
-}
-
 export default function OnboardingFlow({ user, onSignedOut, join = null, enrolmentId: chosen = null, existingOnly = false, autosaveDelayMs = 800, pdfPollMs, pdfMaxPolls, liveRefreshMs }) {
   const navigate = useOptionalNavigate();
   const { deployment } = usePortal();
@@ -40,6 +34,7 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
   const [notice, setNotice] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
   const flushRef = useRef(async () => true);
+  const [joinRole, setJoinRole] = useState(null); // the role picked for THIS trip by an existing account joining it
 
   const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
@@ -47,9 +42,19 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
     // On a trip's public page the parent joins THAT trip first (a new parent was already joined by
     // registering; enrolling again is a no-op on the server). The trip comes from the address bar, so this
     // repeats safely after a refresh. A refused trip is explained and never swapped for another trip.
+    // An existing account joining a trip it is not in yet is first asked for its role (read-only check; nothing is created
+    // until it chooses). A new account was enrolled by registering with its chosen role, so it never sees this.
+    const enrolOrAsk = () =>
+      joinRole
+        ? enrolInTrip(join.address, { signal: controller.signal, participantRole: joinRole })
+        : enrolmentStatus(join.address, { signal: controller.signal }).then((s) =>
+            // Already in this trip: the same no-role call as always (a no-op on the server) resumes it, so nothing about it changes.
+            s.enrolled ? enrolInTrip(join.address, { signal: controller.signal }) : { askRole: true },
+          );
     const joined = join
-      ? enrolInTrip(join.address, { signal: controller.signal }).then(
+      ? enrolOrAsk().then(
           (r) => {
+            if (r.askRole) return { stop: { phase: "pick-role" } };
             setNotice("");
             return r.enrolmentId; // this trip's registration: the form shown is THIS one, not just the newest
           },
@@ -104,7 +109,7 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
         } else setState({ phase: "error", message: onboardingErrorMessage(err) });
       });
     return () => controller.abort();
-  }, [onSignedOut, reloadKey, join, chosen, existingOnly]);
+  }, [onSignedOut, reloadKey, join, chosen, existingOnly, joinRole]);
 
   // Reload from the server (retry, or after a conflict): show the loading state, then fetch.
   const reload = () => {
@@ -163,6 +168,8 @@ export default function OnboardingFlow({ user, onSignedOut, join = null, enrolme
     body = <NoTripYet />;
   } else if (state.phase === "several") {
     body = <SeveralRegistrations />;
+  } else if (state.phase === "pick-role") {
+    body = <RolePicker trip={join?.trip} onChoose={(role) => { setState({ phase: "loading" }); setJoinRole(role); }} />;
   } else if (!state.form) {
     body = <TourPicker role={state.role} definitions={state.definitions} trip={state.trip} onChoose={choose} />;
   } else if (state.form.status === "submitted") {

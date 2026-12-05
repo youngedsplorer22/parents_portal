@@ -4,7 +4,7 @@ import { LoaderCircle } from "lucide-react";
 import App from "../App.jsx";
 import BrandLogo from "../components/BrandLogo.jsx";
 import { ClosedLink, NotSetUp } from "../portal/PortalNotice.jsx";
-import { isOldToken } from "./address.js";
+import { isOldToken, loginPath } from "./address.js";
 import RetiredLink from "./RetiredLink.jsx";
 import { brandedInfo, useDeploymentGuard } from "./useDeploymentGuard.js";
 import { usePublicTrip } from "./usePublicTrip.js";
@@ -39,8 +39,8 @@ export default function JoinContinue() {
   );
 
   if (isOldToken(trip)) return <RetiredLink />;
-  if (guard.state === "unset") return <NotSetUp />;
-  if (guard.state === "closed") return <ClosedLink />;
+  if (guard.state === "unset") return <NotSetUp address={{ school, branch, trip }} />;
+  if (guard.state === "closed") return <ClosedLink address={{ school, branch, trip }} />;
   if (join) return <App join={join} />;
 
   return (
@@ -55,7 +55,7 @@ export default function JoinContinue() {
             <div className="join-body">
               <h1 className="join-school">This page can't be opened</h1>
               <div className="status-message error" role="alert"><span>{current.message}</span></div>
-              <p className="join-caption">Already registered? <Link to="/parent/login">Log in to continue</Link></p>
+              <p className="join-caption">Already registered? <Link to={loginPath({ school, branch, trip })}>Log in to continue</Link></p>
             </div>
           )}
           {info && !info.registrationOpen && (
@@ -64,7 +64,7 @@ export default function JoinContinue() {
               <div className="status-message info" role="status">
                 <span>Registration isn't open for this trip right now. Please check with your school.</span>
               </div>
-              <p className="join-caption">Already registered? <Link to="/parent/login">Log in to continue</Link></p>
+              <p className="join-caption">Already registered? <Link to={loginPath({ school, branch, trip })}>Log in to continue</Link></p>
             </div>
           )}
         </div>

@@ -8,7 +8,7 @@ import { ApiError, postJson, serverBusyMessage } from "./http.js";
 const FIELDS = ["firstName", "lastName", "role", "phone", "email", "password"];
 
 /**
- * Resolves only if the backend confirms the insert (201 with registered: true).
+ * Resolves only if the backend confirms the insert (201 with registered: true) or the sign-in of an existing parent account (200 with existing: true).
  * Anything else throws, so the UI can never show success on an unconfirmed result.
  */
 export async function registerParent(details, { signal } = {}) {
@@ -27,10 +27,14 @@ export async function registerParent(details, { signal } = {}) {
     },
     signal,
   );
-  if (data.registered !== true || typeof data.registrationId !== "string" || data.registrationId === "") {
+  // 201 { registered: true }: a new account. 200 { existing: true }: the email already had a parent account, which the server signed in
+  // (after the emailed code) and took into this trip, resuming its registration there if it had one. Both start a session.
+  const isNew = data.registered === true;
+  const isExisting = data.existing === true;
+  if ((!isNew && !isExisting) || typeof data.registrationId !== "string" || data.registrationId === "") {
     throw new ApiError("SERVER_ERROR");
   }
-  return { registrationId: data.registrationId, email: typeof data.email === "string" ? data.email : normalizeEmail(details.email) };
+  return { registrationId: data.registrationId, email: typeof data.email === "string" ? data.email : normalizeEmail(details.email), ...(isExisting ? { existing: true } : {}) };
 }
 
 /** { phone: "Enter a valid phone number." } from a VALIDATION_ERROR, limited to known form fields. */

@@ -37,6 +37,15 @@ describe("registerParent", () => {
     expect(api.fetchMock.mock.calls[0][1].cache).toBe("no-store");
   });
 
+  it("an existing parent account that the server signed in and took into the trip also resolves, marked existing", async () => {
+    const body = { registered: false, existing: true, registrationId: created.registrationId, email: "parent@example.com", enrolmentId: "e1" };
+    mockApi({ "/api/registrations": reply(200, body) });
+    expect(await registerParent(details)).toEqual({ registrationId: created.registrationId, email: "parent@example.com", existing: true });
+    // "existing" alone, with no registration id, is still not believed
+    mockApi({ "/api/registrations": reply(200, { registered: false, existing: true }) });
+    expect(await code(registerParent(details))).toBe("SERVER_ERROR");
+  });
+
   it("only resolves when the backend confirms the insert", async () => {
     for (const body of [{}, { registered: false, registrationId: "x" }, { registered: true }, { registered: true, registrationId: "" }]) {
       mockApi({ "/api/registrations": reply(200, body) });

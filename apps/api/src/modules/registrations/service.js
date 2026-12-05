@@ -2,6 +2,7 @@ import { withTransaction } from "../../db/transaction.js";
 import { AppError } from "../email-otp/errors.js";
 import { emailAlreadyRegisteredError, verificationRequiredError } from "./errors.js";
 import { roleKey } from "../onboarding/definitions.js";
+import { insertEnrolment } from "../enrolments/repository.js";
 import * as repo from "./repository.js";
 
 const PURPOSE = "registration";
@@ -71,7 +72,23 @@ export function createRegistrationService({ db, emailOtp, sessions, passwords, c
           verifiedAt: token.verifiedAt,
           participantRole: roleKey(fields.role) ?? null,
         });
-        if (!row) throw emailAlreadyRegisteredError();
+        if (!row) {
+          // The email already has an account. The person has just proved they control the mailbox (the token was spent above),
+          // which is the same proof a sign-in needs. So, from a trip's page, an existing PARENT account is signed in and taken
+          // into that trip (the registration of that trip is resumed if there already is one) instead of being refused.
+          // The account itself is never changed (no name, phone or password is overwritten), and no second account is made.
+          // Anything that is not an enabled, verified parent (Sales, other staff, disabled) stays refused, with nothing written.
+          const existing = trip ? await repo.findActiveParentByEmail(client, fields.email) : null;
+          if (!existing) throw emailAlreadyRegisteredError();
+          const enrolment = await insertEnrolment(client, {
+            registrationId: existing.id, tripId: trip.tripId, participantRole: roleKey(fields.role) ?? "student", ip, registeredAt: null,
+          });
+          const session = await sessions.createSessionIn(client, existing.id);
+          return {
+            id: existing.id, email: fields.email, createdAt: existing.created_at, session,
+            existing: true, enrolmentId: enrolment.id, enrolmentCreated: enrolment.created,
+          };
+        }
         const loginId = row.id;
 
         if (trip) {

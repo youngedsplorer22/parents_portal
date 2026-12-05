@@ -135,8 +135,19 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
       return reply(200, { passwordChanged: true });
     },
     // Like the real server: the trip must be public and open, then the person has a new (empty) form for that trip.
-    "POST /api/enrolments": (body) => {
+    // Read-only, like the real server: is the caller already in this trip? (nothing is created)
+    "POST /api/enrolments/status": (body) => {
       if (!body || Object.keys(body).join() !== "trip" || !isJoin(body.trip)) return body?.trip ? apiError(404, "TRIP_NOT_FOUND") : apiError(400, "VALIDATION_ERROR");
+      if (state.join.open === false) return apiError(409, "TRIP_NOT_OPEN");
+      const other = Object.entries(state.others).find(([, o]) => o.trip === state.join);
+      const id = state.trip === state.join && state.currentId ? state.currentId : other?.[0] ?? null;
+      return reply(200, { enrolled: id !== null, enrolmentId: id });
+    },
+    "POST /api/enrolments": (body) => {
+      const keys = body ? Object.keys(body).join() : "";
+      const roleOk = body?.participantRole === undefined || ["student", "teacher", "team_leader"].includes(body.participantRole);
+      if (!body || (keys !== "trip" && keys !== "trip,participantRole") || !roleOk || !isJoin(body.trip)) return body?.trip && roleOk ? apiError(404, "TRIP_NOT_FOUND") : apiError(400, "VALIDATION_ERROR");
+      if (body.participantRole !== undefined && state.trip !== state.join) state.joinedAs = body.participantRole;
       if (state.join.open === false) return apiError(409, "TRIP_NOT_OPEN");
       const created = state.trip !== state.join;
       if (created) {

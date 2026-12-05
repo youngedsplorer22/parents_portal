@@ -3,11 +3,26 @@
 // trip from the page's address words, and checks the trip is public and open; nothing here sends an id.
 import { ApiError, getJson, postJson } from "./http.js";
 
-/** Resolves only if the server confirms the enrolment (new or already existing). */
-export async function enrolInTrip(address, { signal } = {}) {
-  const data = await postJson("/api/enrolments", { trip: { school: address.school, branch: address.branch, trip: address.trip } }, signal);
+/** The trip roles the server accepts, exactly as it spells them (the account itself stays a parent). */
+export const PARTICIPANT_ROLES = ["student", "teacher", "team_leader"];
+
+/** Resolves only if the server confirms the enrolment (new or already existing). `participantRole` is sent only when given (default: the server's, student). */
+export async function enrolInTrip(address, { signal, participantRole } = {}) {
+  const body = { trip: { school: address.school, branch: address.branch, trip: address.trip } };
+  if (participantRole !== undefined) {
+    if (!PARTICIPANT_ROLES.includes(participantRole)) throw new ApiError("VALIDATION_ERROR");
+    body.participantRole = participantRole;
+  }
+  const data = await postJson("/api/enrolments", body, signal);
   if (data.enrolled !== true) throw new ApiError("SERVER_ERROR");
   return { created: data.created === true, enrolmentId: typeof data.enrolmentId === "string" ? data.enrolmentId : null };
+}
+
+/** Read-only: does the signed-in parent already have a registration in this trip? -> { enrolled, enrolmentId } (nothing is created). */
+export async function enrolmentStatus(address, { signal } = {}) {
+  const data = await postJson("/api/enrolments/status", { trip: { school: address.school, branch: address.branch, trip: address.trip } }, signal);
+  if (typeof data.enrolled !== "boolean") throw new ApiError("SERVER_ERROR");
+  return { enrolled: data.enrolled, enrolmentId: typeof data.enrolmentId === "string" ? data.enrolmentId : null };
 }
 
 /**

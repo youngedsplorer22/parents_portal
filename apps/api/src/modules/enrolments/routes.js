@@ -3,7 +3,8 @@ import { z } from "zod";
 import { parseBody } from "../email-otp/validation.js";
 import { publicTripSchema } from "../catalog/validation.js";
 
-const enrolSchema = z.strictObject({ trip: publicTripSchema });
+// The participant role is per trip (stored on that enrolment); the account itself stays a parent. Omitted means student, as before.
+const enrolSchema = z.strictObject({ trip: publicTripSchema, participantRole: z.enum(["student", "teacher", "team_leader"]).optional() });
 
 export function createEnrolmentRouter({ service, requireSession }) {
   const router = express.Router();
@@ -48,9 +49,15 @@ export function createEnrolmentRouter({ service, requireSession }) {
     res.send(bytes);
   });
 
+  // Read-only: is the caller already enrolled in this trip? (no write, so a refresh or a second tab changes nothing)
+  router.post("/status", async (req, res) => {
+    const { trip } = parseBody(z.strictObject({ trip: publicTripSchema }), req.body);
+    res.json(await service.status(req.auth, trip, req.portal?.templateKey ?? null));
+  });
+
   router.post("/", async (req, res) => {
-    const { trip } = parseBody(enrolSchema, req.body);
-    const result = await service.enrol(req.auth, trip, req.portal?.templateKey ?? null);
+    const { trip, participantRole } = parseBody(enrolSchema, req.body);
+    const result = await service.enrol(req.auth, trip, req.portal?.templateKey ?? null, participantRole);
     res.status(result.created ? 201 : 200).json(result);
   });
 

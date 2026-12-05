@@ -29,6 +29,17 @@ export async function insertEnrolment(q, { registrationId, tripId, participantRo
   return { id: existing.rows[0]?.id ?? null, created: false };
 }
 
+/** The caller's own enrolment in one trip, or null. Read-only. */
+export async function findEnrolment(q, registrationId, tripId) {
+  const { rows } = await q.query(
+    `SELECT od.id FROM onboarding_details od JOIN school_details sd
+       ON sd.school_key = od.school_key AND sd.branch_key = od.branch_key AND sd.trip_key = od.trip_key
+      WHERE od.login_id = $1 AND sd.id = $2`,
+    [registrationId, tripId],
+  );
+  return rows[0] ?? null;
+}
+
 /** A person's trips, newest first, with the state of the form for each. Own rows only, and only trips that are still active:
  *  a closed trip gives its parents no access to anything of it (itinerary, documents, form, PDF), so it is not listed. */
 export async function listForRegistration(q, registrationId) {

@@ -23,7 +23,14 @@ afterEach(() => {
 
 const at = (path) => render(<MemoryRouter initialEntries={[path]}><AppRoutes /></MemoryRouter>);
 const JOIN_KEY = "greenfield-public-school/main/winter-trip"; // a trip page's address words (no secret)
+// An existing account opening a trip it is not in yet is first asked for its role on that trip.
+const chooseRole = async (label = "Student") => {
+  await user.selectOptions(await screen.findByLabelText("Role"), label);
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+};
+
 const JOIN_PATH = `/join/${JOIN_KEY}`;
+const JOIN_ADDRESS = { school: "greenfield-public-school", branch: "main", trip: "winter-trip" };
 const info = (over = {}) => ({
   school: { name: "Greenfield Public School" },
   trip: { title: "Winter Trip", destination: "Manali", tourType: "domestic" },
@@ -123,7 +130,8 @@ describe("/join/:school/:branch/:trip: a trip's public registration page", () =>
     expect(await screen.findByRole("alert")).toHaveTextContent("This registration page isn't available. Please check the address with your school.");
     expect(screen.getByRole("heading", { name: "This page can't be opened" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Register or log in/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Log in to continue" })).toHaveAttribute("href", "/parent/login");
+    // the login link keeps the trip it came from, so signing in returns the parent to that trip
+    expect(screen.getByRole("link", { name: "Log in to continue" })).toHaveAttribute("href", `/parent/login?${new URLSearchParams(JOIN_ADDRESS)}`);
   });
 
   it("malformed address words are refused without asking the server", async () => {
@@ -303,10 +311,11 @@ describe("each trip keeps its own identity through the whole parent journey (/jo
     await user.type(screen.getByLabelText(/email address/i), "parent@example.com");
     await user.type(screen.getByLabelText(/^password/i), PASSWORD);
     await user.click(screen.getByRole("button", { name: /^Log in/ }));
+    await chooseRole();
     // TourPicker is gone — form opens directly when tour type is fixed by the trip
     await screen.findByRole("heading", { level: 2, name: "Personal details" });
     expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
-    expect(be.calls("POST /api/enrolments")[0].body).toEqual({ trip: A });
+    expect(be.calls("POST /api/enrolments")[0].body).toEqual({ trip: A, participantRole: "student" });
     expect(document.querySelector(".onboarding-context")).toBeNull();
   });
 
@@ -464,10 +473,11 @@ describe("entry points: / is the Sales portal, /admin the Sales portal, parents 
     await user.type(screen.getByLabelText(/email address/i), "parent@example.com");
     await user.type(screen.getByLabelText(/^password/i), PASSWORD);
     await user.click(screen.getByRole("button", { name: /^Log in/ }));
+    await chooseRole();
     // TourPicker is gone — form opens directly when tour type is fixed by the trip
     await screen.findByRole("heading", { level: 2, name: "Personal details" });
     expect(screen.queryByRole("group", { name: "Your school's trip" })).not.toBeInTheDocument();
-    expect(be.calls("POST /api/enrolments")[0].body).toEqual({ trip: TRIP.address });
+    expect(be.calls("POST /api/enrolments")[0].body).toEqual({ trip: TRIP.address, participantRole: "student" });
     expect(where()).toBe("/join/sunrise-academy/main/shimla/continue");
   });
 
@@ -485,7 +495,7 @@ describe("entry points: / is the Sales portal, /admin the Sales portal, parents 
   it("links for parents never point at the Sales homepage: 'Log in to continue' and old /registrations go to the parent portal", async () => {
     createFakeAdmin({ signedIn: false });
     const v = visit("/join/no-such-school/main/no-trip");
-    expect(await screen.findByRole("link", { name: "Log in to continue" })).toHaveAttribute("href", "/parent/login");
+    expect(await screen.findByRole("link", { name: "Log in to continue" })).toHaveAttribute("href", "/parent/login?school=no-such-school&branch=main&trip=no-trip");
     v.unmount();
     const v2 = visit("/join/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAa_");
     expect(await screen.findByRole("link", { name: "Log in to continue" })).toHaveAttribute("href", "/parent/login");

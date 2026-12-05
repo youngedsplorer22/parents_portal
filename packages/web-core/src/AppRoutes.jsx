@@ -15,6 +15,7 @@ const StaffApp = HAS_STAFF ? lazy(() => import("./admin/StaffApp.jsx")) : null;
 const App = HAS_PARENT ? lazy(() => import("./App.jsx")) : null;
 const JoinContinue = HAS_PARENT ? lazy(() => import("./join/JoinContinue.jsx")) : null;
 const JoinPage = HAS_PARENT ? lazy(() => import("./join/JoinPage.jsx")) : null;
+const ParentLogin = HAS_PARENT ? lazy(() => import("./join/ParentLogin.jsx")) : null;
 const RetiredLink = HAS_PARENT ? lazy(() => import("./join/RetiredLink.jsx")) : null;
 
 /**
@@ -67,7 +68,7 @@ export default function AppRoutes({ target = "all", deployment = null }) {
         {staff && !parent && <Route path="/" element={<Navigate to="/sales" replace />} />}
         {parent && <Route path="/" element={<PublicLanding target={target} />} />}
         {parent && <Route path="/parent" element={<App />} />}
-        {parent && <Route path="/parent/login" element={<App initialTab="login" />} />}
+        {parent && <Route path="/parent/login" element={<ParentLogin />} />}
         {parent && <Route path="/parent/registrations/:enrolmentId" element={<RegistrationRoute />} />}
         {parent && <Route path="/join/:school/:branch/:trip" element={<JoinPage />} />}
         {parent && <Route path="/join/:school/:branch/:trip/continue" element={<JoinContinue />} />}
