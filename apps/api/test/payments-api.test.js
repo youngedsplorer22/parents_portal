@@ -6,6 +6,7 @@ import { createMockProvider } from "../src/modules/payments/providers/mock.js";
 import { assertProvider } from "../src/modules/payments/providers/contract.js";
 import { minorToRupees, rupeesToMinor } from "../src/modules/payments/amounts.js";
 import { loadConfig } from "../src/config.js";
+import { readPdf } from "./pdf-text.js";
 
 // The simulated payment: a paid parent pays (no money is collected), the registration is submitted ONLY after the payment is
 // verified on the server, and a receipt is issued. Everything runs against the local disposable test database.
@@ -123,6 +124,46 @@ suite("a paid parent pays (simulated) and the registration is submitted only aft
     const r = (await h.api.get(`/api/receipt/${res.body.payment.txnid}`, { cookie: p.cookie })).body.receipt;
     assert.equal(r.amount, "45500.50");
     assert.equal(await formStatus(p), "submitted");
+  });
+
+  for (const kind of ["domestic", "international"]) {
+    it(`${kind} paid: the receipt downloads as a real PDF with the receipt's details, a clean filename and a quiet simulated disclosure`, async () => {
+      const p = await parent(await paidTrip(kind));
+      const t = (await pay(p)).body.payment;
+      const before = await txnRows();
+      const json = (await h.api.get(`/api/receipt/${t.txnid}`, { cookie: p.cookie })).body.receipt;
+      const res = await h.api.get(`/api/receipt/${t.txnid}/pdf`, { cookie: p.cookie });
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get("content-type"), /^application\/pdf\b/);
+      assert.equal(res.headers.get("content-disposition"), `attachment; filename="YED-Payment-Receipt-${json.receiptId}.pdf"`);
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      assert.equal(res.raw.subarray(0, 5).toString(), "%PDF-");
+      const pdf = await readPdf(res.raw);
+      assert.equal(pdf.numPages, 1);
+      assert.ok(!pdf.jsActions, "no scripts inside the PDF");
+      assert.equal(pdf.annotations, 0, "no links or actions inside the PDF");
+      const money = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2 }).format(json.amountMinor / 100);
+      for (const text of ["Payment receipt", json.receiptId, json.txnid, json.serviceName, json.tripTitle, json.school, json.registrationReference,
+        json.customerName, json.customerEmail, `₹${money}`, "Successful", "Payment mode: Simulated · No money was collected", "IST"]) {
+        assert.ok(pdf.text.includes(text), `the PDF should contain "${text}"; got: ${pdf.text}`);
+      }
+      assert.ok(!/test receipt|not proof|MOCK_SUCCESS|SIMULATED PAYMENT/i.test(pdf.text), "no repeated test wording");
+      assert.deepEqual(await txnRows(), before, "downloading changes no payment record");
+      assert.equal(await formStatus(p), "submitted");
+    });
+  }
+
+  it("the receipt PDF is only for the owner's own successful payment, with a session", async () => {
+    const trip = await paidTrip("domestic");
+    const a = await parent(trip);
+    const b = await parent(trip);
+    const t = (await pay(a)).body.payment;
+    assert.equal((await h.api.get(`/api/receipt/${t.txnid}/pdf`)).status, 401);
+    assert.equal((await h.api.get(`/api/receipt/${t.txnid}/pdf`, { cookie: b.cookie })).status, 404, "another parent's receipt is a plain not-found");
+    assert.equal((await h.api.get(`/api/receipt/NOSUCHTXN1234/pdf`, { cookie: a.cookie })).status, 404);
+    assert.equal((await h.api.get(`/api/receipt/bad!/pdf`, { cookie: a.cookie })).status, 400);
+    assert.equal((await h.api.get(`/api/receipt/${t.txnid}/pdf`, { cookie: a.cookie })).status, 200);
   });
 
   it("the database refuses a plain SUCCESS for a mock payment, a MOCK_SUCCESS for a real provider, and a payment that skips PENDING", async () => {

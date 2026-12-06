@@ -8,6 +8,7 @@ import AppRoutes from "./AppRoutes.jsx";
 import { answerFields } from "./onboarding/formEngine.js";
 import { getDefinition } from "../../../apps/api/src/modules/onboarding/definitions.js";
 import { createFakeBackend } from "./test/fakeBackend.js";
+import { downloads } from "./test/downloads.js";
 import { preloadRouteChunks } from "./test/routeChunks.js";
 import { apiError } from "./test/helpers.js";
 
@@ -74,16 +75,26 @@ for (const [tour, payment] of PORTALS) {
         expect(be.calls("POST /api/onboarding/submit")).toHaveLength(0); // the page never calls the plain submit on a paid trip
 
         const receipt = within(dialog);
-        expect(receipt.getByText("SIMULATED PAYMENT – NO MONEY COLLECTED")).toBeInTheDocument();
+        // one quiet disclosure; no loud box, no repeated mock/test labels, no "not proof of payment" footer
+        expect(receipt.getByText("Payment mode: Simulated · No money was collected")).toBeInTheDocument();
+        expect(receipt.queryByText("SIMULATED PAYMENT – NO MONEY COLLECTED")).toBeNull();
+        expect(dialog.textContent).not.toMatch(/test receipt|not proof|Mock success|Simulated payment|\(simulated\)/i);
+        expect(dialog.querySelector(".receipt-simulated, .receipt-foot")).toBeNull();
         expect(receipt.getByText(/^₹\s?12,980\.00$/)).toBeInTheDocument();
-        for (const text of [/^YER\d{14}$/, /^YEM\d{18}$/, tour === "international" ? "Young Edsplorer International Tour" : "Young Edsplorer Domestic Tour", "Trip 2027", "ABC School", "Mock success (simulated)", "Simulated payment", be.state.user.email, `${be.state.user.firstName} ${be.state.user.lastName}`]) {
+        for (const text of [/^YER\d{14}$/, /^YEM\d{18}$/, tour === "international" ? "Young Edsplorer International Tour" : "Young Edsplorer Domestic Tour", "Trip 2027", "ABC School", "Successful", "Registration ID", be.state.user.email, `${be.state.user.firstName} ${be.state.user.lastName}`]) {
           expect(receipt.getAllByText(text).length).toBeGreaterThan(0);
         }
         expect(receipt.queryByText("Paid")).toBeNull(); // never shown as a real, plain SUCCESS
         expect(receipt.getByRole("button", { name: "Download receipt" })).toBeInTheDocument();
 
         await user.click(receipt.getByRole("button", { name: "Download receipt" }));
-        expect(print).toHaveBeenCalledTimes(1);
+        // a real PDF file is fetched from the server and saved; the browser's print dialog is never opened
+        await waitFor(() => expect(downloads).toHaveLength(1));
+        expect(print).not.toHaveBeenCalled();
+        expect(be.calls().filter((c) => /^GET \/api\/receipt\/YEM\d{18}\/pdf$/.test(c.key))).toHaveLength(1);
+        expect(downloads[0].filename).toMatch(/^YED-Payment-Receipt-YER\d{14}\.pdf$/);
+        expect(downloads[0].blob.type).toBe("application/pdf");
+        expect(await downloads[0].blob.text()).toMatch(/^%PDF-/);
         expect(screen.getByRole("dialog")).toBeInTheDocument(); // downloading does not close it
 
         await user.click(receipt.getByRole("button", { name: "Close" }));
@@ -165,6 +176,64 @@ describe("a paid portal with online payment switched off", () => {
     expect(await screen.findByRole("heading", { name: "Registration submitted" }, { timeout: 5000 })).toBeInTheDocument();
     expect(be.calls("POST /api/payment/initiate")).toHaveLength(0);
     await waitFor(() => expect(be.calls("POST /api/onboarding/submit")).toHaveLength(1));
+  });
+});
+
+describe("the receipt download button", () => {
+  const paidReceipt = async (tour) => {
+    const user = userEvent.setup();
+    const ctx = setup(tour, "payment");
+    await user.click(await screen.findByRole("button", { name: "Make payment" }, { timeout: 5000 }));
+    await declareAndSign(user);
+    await user.click(screen.getByRole("button", { name: "Make payment" }));
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+    return { user, dialog: within(dialog), ...ctx };
+  };
+
+  for (const tour of ["domestic", "international"]) {
+    it(`${tour} paid portal: Download receipt saves the PDF named after the receipt id and never prints`, async () => {
+      const { user, dialog, be, print } = await paidReceipt(tour);
+      const receiptId = be.state.receipts[Object.keys(be.state.receipts)[0]].receiptId;
+      await user.click(dialog.getByRole("button", { name: "Download receipt" }));
+      await waitFor(() => expect(downloads).toHaveLength(1));
+      expect(downloads[0].filename).toBe(`YED-Payment-Receipt-${receiptId}.pdf`);
+      expect(print).not.toHaveBeenCalled();
+      expect(dialog.getByRole("button", { name: "Close" })).toBeEnabled(); // Close is independent of the download
+    });
+  }
+
+  it("a failed download says so, saves nothing, keeps the receipt open and Close still works", async () => {
+    const { user, dialog, be, print } = await paidReceipt("domestic");
+    be.state.receiptPdfFails = true;
+    await user.click(dialog.getByRole("button", { name: "Download receipt" }));
+    expect(await screen.findByText(/couldn't download the receipt just now/)).toBeInTheDocument();
+    expect(downloads).toHaveLength(0);
+    expect(print).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    be.state.receiptPdfFails = false;
+    await user.click(dialog.getByRole("button", { name: "Download receipt" })); // and a retry works
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    await user.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("a response that is not a PDF is never saved", async () => {
+    const { user, dialog, be } = await paidReceipt("domestic");
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => (/\/pdf$/.test(String(url)) ? new Response("<html>oops</html>", { status: 200, headers: { "Content-Type": "text/html" } }) : real(url, init))));
+    await user.click(dialog.getByRole("button", { name: "Download receipt" }));
+    expect(await screen.findByText(/couldn't download the receipt just now/)).toBeInTheDocument();
+    expect(downloads).toHaveLength(0);
+    void be;
+  });
+
+  it("the sheet no longer carries the big warning box or the test-receipt footer", () => {
+    // eslint-disable-next-line no-undef
+    const root = process.cwd();
+    const css = readFileSync(resolve(root, "src/components/onboarding/PaymentReceipt.css"), "utf8");
+    expect(css).not.toMatch(/receipt-simulated|receipt-foot|dashed #b45309/);
+    expect(css).toMatch(/\.receipt-disclosure/);
+    expect(readFileSync(resolve(root, "src/components/onboarding/PaymentReceipt.jsx"), "utf8")).not.toMatch(/window\.print|afterprint/);
   });
 });
 

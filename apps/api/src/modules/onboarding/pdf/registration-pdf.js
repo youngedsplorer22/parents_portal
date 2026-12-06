@@ -73,6 +73,9 @@ export function fontCoverage(text) {
   return { missing, scripts: [...new Set(runs.map((r) => r.script))] };
 }
 
+// The font and logo loaders, shared with the payment receipt PDF (payments/receipt-pdf.js) so both documents look alike.
+export { loadFonts, SCRIPTS, runsOf, brandLogo };
+
 // ------------------------------------------------------------------------------------------------ formatting
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];

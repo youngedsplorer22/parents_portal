@@ -18,6 +18,7 @@ export const PASSWORD = "correct-horse-battery";
 /** The one public trip page the fake server knows: { address: { school, branch, trip }, school, title, destination, tourType, open }. */
 export const FAKE_REFERENCE = "YE-ABCDEF12";
 export const FAKE_PDF = "%PDF-1.3 fake registration";
+export const FAKE_RECEIPT_PDF = "%PDF-1.3 fake payment receipt";
 
 export function createFakeBackend({ user = USER, signedIn = false, form = null, accounts = [], passwords = {}, join = null } = {}) {
   const state = {
@@ -347,6 +348,13 @@ export function createFakeBackend({ user = USER, signedIn = false, form = null, 
       const doc = allDocs.find((d) => d.id === documentId);
       if (!doc) return apiError(404, "NOT_FOUND");
       return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), { status: 200, headers: { "Content-Type": doc.mimeType, "Content-Disposition": `inline; filename="${doc.displayName}"` } });
+    }
+    const rcPdf = method === "GET" && /^\/api\/receipt\/([A-Z0-9]+)\/pdf$/.exec(path);
+    if (rcPdf) {
+      const r = state.receipts[rcPdf[1]];
+      if (!r) return apiError(404, "PAYMENT_NOT_FOUND");
+      if (state.receiptPdfFails) return apiError(500, "SERVER_ERROR");
+      return new Response(FAKE_RECEIPT_PDF, { status: 200, headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="YED-Payment-Receipt-${r.receiptId}.pdf"` } });
     }
     const rc = method === "GET" && /^\/api\/receipt\/([A-Z0-9]+)$/.exec(path);
     if (rc) return state.receipts[rc[1]] ? reply(200, { receipt: state.receipts[rc[1]] }) : apiError(404, "PAYMENT_NOT_FOUND");

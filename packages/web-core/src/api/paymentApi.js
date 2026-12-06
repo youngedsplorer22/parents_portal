@@ -1,6 +1,7 @@
 // Client for /api/payment and /api/receipt. The server decides the amount, the trip and whether a payment succeeded;
 // nothing here sends or trusts a price. A success is believed only when the server says the payment is verified.
-import { ApiError, getJson, postJson } from "./http.js";
+import { ApiError, apiFetch, getJson, postJson } from "./http.js";
+import { saveFile } from "./onboardingApi.js";
 
 const TXNID = /^[A-Z0-9]{8,32}$/;
 const SUCCESS = ["MOCK_SUCCESS", "SUCCESS"];
@@ -27,6 +28,41 @@ export async function fetchReceipt(txnid, { signal } = {}) {
     registrationReference: s(r.registrationReference), amountMinor: r.amountMinor, currency: s(r.currency) || "INR", status: r.status,
     paymentMode: s(r.paymentMode), simulated: r.simulated === true, notice: s(r.notice), customerName: s(r.customerName), customerEmail: s(r.customerEmail), paidAt: s(r.paidAt),
   };
+}
+
+/**
+ * The receipt as a real PDF file from the server (not the print dialog). Resolves to { blob, filename } only for a response
+ * that really is a non-empty PDF; anything else is an error and nothing is saved.
+ */
+export async function fetchReceiptPdf(txnid, { signal, receiptId } = {}) {
+  if (!TXNID.test(txnid)) throw new ApiError("SERVER_ERROR");
+  let res;
+  try {
+    res = await apiFetch(`/api/receipt/${encodeURIComponent(txnid)}/pdf`, { method: "GET", headers: { Accept: "application/pdf" }, credentials: "same-origin", cache: "no-store", signal });
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    throw new ApiError("NETWORK_ERROR");
+  }
+  if (!res.ok) {
+    let error = null;
+    try {
+      error = (await res.json())?.error;
+    } catch {
+      // not JSON
+    }
+    throw new ApiError(error?.code ?? "SERVER_ERROR", { status: res.status, details: error ?? {} });
+  }
+  if (!/^application\/pdf\b/i.test(res.headers.get("Content-Type") ?? "")) throw new ApiError("SERVER_ERROR", { status: res.status });
+  const blob = await res.blob();
+  if (blob.size === 0) throw new ApiError("SERVER_ERROR", { status: res.status });
+  const named = /filename="(YED-Payment-Receipt-[A-Za-z0-9_-]+\.pdf)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1];
+  return { blob, filename: named ?? `YED-Payment-Receipt-${String(receiptId ?? "").replace(/[^A-Za-z0-9_-]/g, "")}.pdf`.replace("Receipt-.pdf", "Receipt.pdf") };
+}
+
+/** Downloads the receipt PDF to the parent's device. */
+export async function downloadReceiptPdf(txnid, receiptId, { signal } = {}) {
+  const { blob, filename } = await fetchReceiptPdf(txnid, { signal, receiptId });
+  saveFile(blob, filename);
 }
 
 export function paymentErrorMessage(err) {

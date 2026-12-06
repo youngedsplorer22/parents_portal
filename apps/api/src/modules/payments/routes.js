@@ -54,6 +54,12 @@ export function createPaymentRouters({ service, requireSession, limits = DEFAULT
   payment.get("/:txnid/status", limiting(readLimit), async (req, res) => res.json({ payment: await service.status(req.auth, txnidOf(req)) }));
 
   const receipt = base();
+  // The receipt as a downloadable PDF (a real file, not a print dialog). Own payments only, like the JSON receipt above.
+  receipt.get("/:txnid/pdf", limiting(readLimit), async (req, res) => {
+    const { bytes, filename } = await service.receiptPdf(req.auth, txnidOf(req));
+    res.set({ "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"`, "X-Content-Type-Options": "nosniff", "Content-Length": String(bytes.length) });
+    res.send(bytes);
+  });
   receipt.get("/:txnid", limiting(readLimit), async (req, res) => res.json(await service.receipt(req.auth, txnidOf(req))));
 
   return { payment, receipt };

@@ -3,6 +3,7 @@ import { AppError } from "../email-otp/errors.js";
 import { referenceOf } from "../onboarding/service.js";
 import * as repo from "./repository.js";
 import { buildReceipt, newReceiptId } from "./receipt.js";
+import { receiptFilename, renderReceiptPdf } from "./receipt-pdf.js";
 import {
   paymentFailedError, paymentInProgressError, paymentNotConfiguredError, paymentNotFoundError, paymentNotRequiredError,
   paymentUnavailableError, portalMismatchError, receiptNotAvailableError,
@@ -151,5 +152,11 @@ export function createPaymentService({ db, provider, onboarding, amounts = {}, r
     return { receipt: txn.receipt_data };
   }
 
-  return { enabled, initiate, confirm, status, receipt };
+  /** The same receipt as a PDF file, for the caller's own successful payment only (the stored receipt, never rebuilt from the request). */
+  async function receiptPdf(auth, txnid) {
+    const { receipt: r } = await receipt(auth, txnid);
+    return { bytes: await renderReceiptPdf(r), filename: receiptFilename(r) };
+  }
+
+  return { enabled, initiate, confirm, status, receipt, receiptPdf };
 }

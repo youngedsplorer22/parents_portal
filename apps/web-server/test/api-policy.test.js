@@ -37,6 +37,7 @@ const PUBLIC = [
   ["POST", "/api/payment/initiate"],
   ["GET", "/api/payment/YEM0123456789ABCDEF01/status"],
   ["GET", "/api/receipt/YEM0123456789ABCDEF01"],
+  ["GET", "/api/receipt/YEM0123456789ABCDEF01/pdf"],
   ["GET", "/api/live-location"],
   ["GET", `/api/live-location?enrolment=${UUID}`],
   ["POST", "/api/live-location/start"],

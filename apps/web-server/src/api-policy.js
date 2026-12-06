@@ -72,6 +72,7 @@ const POLICIES = {
     rule("POST", "/api/payment/initiate", {}, 64 * KB),
     rule("GET", `/api/payment/${TXN}/status`),
     rule("GET", `/api/receipt/${TXN}`),
+    rule("GET", `/api/receipt/${TXN}/pdf`),
     rule("GET", "/api/live-location", ENROLMENT),
     rule("POST", "/api/live-location/start", {}, 1 * KB),
     rule("POST", "/api/live-location/location", {}, 1 * KB),
